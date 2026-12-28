@@ -127,3 +127,5 @@ cd frontend && npm run build
 # Spring Boot backend tests (requires JDK 17 + Maven)
 cd backend && mvn test
 ```
+CodeViz deployment update.
+
