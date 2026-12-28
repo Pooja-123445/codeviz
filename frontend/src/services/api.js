@@ -1,7 +1,6 @@
 const BACKEND_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api';
-const EXECUTION_URL = import.meta.env.VITE_EXECUTION_URL || 'http://localhost:8002';
-const AI_URL = import.meta.env.VITE_AI_URL || 'http://localhost:8001';
-
+const EXECUTION_URL = import.meta.env.VITE_EXECUTION_URL || 'https://codeviz-execution-service.onrender.com';
+const AI_URL = import.meta.env.VITE_AI_URL || 'https://codeviz-ai-service.onrender.com';
 async function safeFetchJson(url, options = {}, timeoutMs = 4500) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
