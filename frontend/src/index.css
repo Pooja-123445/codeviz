@@ -1,0 +1,64 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans Tamil', system-ui, sans-serif;
+    background-color: #F6F3EC;
+    color: #18212F;
+  }
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.chalkboard-grid {
+  background-color: #162432;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.06) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+
+.paper-grid {
+  background-color: #F6F3EC;
+  background-image:
+    linear-gradient(to right, rgba(24, 33, 47, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(24, 33, 47, 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Creative Golden Box Story Mode */
+@keyframes goldenShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.golden-box {
+  background: linear-gradient(145deg, rgba(251, 191, 36, 0.22), rgba(180, 83, 9, 0.28));
+  border: 2px solid #FBBF24;
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.28), inset 0 1px 0 rgba(254, 243, 199, 0.65);
+}
+
+.golden-box-active {
+  background: linear-gradient(120deg, rgba(253, 224, 71, 0.34) 0%, rgba(245, 158, 11, 0.38) 50%, rgba(253, 224, 71, 0.34) 100%);
+  background-size: 200% 100%;
+  animation: goldenShimmer 2.8s linear infinite;
+  border: 2px solid #FDE047;
+  box-shadow: 0 0 32px rgba(250, 204, 21, 0.55), inset 0 1px 1px rgba(255, 255, 255, 0.7);
+}
+
+.golden-scroll {
+  background: linear-gradient(135deg, #FEF3C7 0%, #FDE68A 50%, #FCD34D 100%);
+  color: #451A03;
+  border: 2px solid #D97706;
+  box-shadow: 0 10px 26px rgba(217, 119, 6, 0.35);
+}
+
+.story-ribbon {
+  background: linear-gradient(90deg, rgba(217, 119, 6, 0.35), rgba(251, 191, 36, 0.28), rgba(67, 56, 202, 0.28));
+  border: 1px solid rgba(251, 191, 36, 0.55);
+}

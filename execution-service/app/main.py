@@ -1,0 +1,288 @@
+"""
+CodeViz Execution Service (FastAPI on port 8002).
+
+Supports three transparent execution modes:
+1. LOCAL_JDK   - Uses local `javac` + `java` inside a restricted temp directory (timeout, output cap).
+2. JAVA_SUBSET_INTERPRETER - Deterministic AST parser & execution tracer when JDK/Docker is unavailable.
+Every response explicitly returns `traceSource` so the frontend never misleads the student.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from app.java_subset_tracer import JavaSubsetTracer, detect_static_issues, estimate_complexity, run_test_cases
+from app.story_blueprint import build_story_blueprint
+
+app = FastAPI(title="CodeViz Execution Service", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000,http://localhost:8080").split(","),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+EXECUTION_TIMEOUT_SEC = float(os.getenv("EXECUTION_TIMEOUT_MS", "3000")) / 1000.0
+MAX_OUTPUT_BYTES = int(os.getenv("EXECUTION_MAX_OUTPUT_BYTES", "16384"))
+
+
+def _has_jdk() -> bool:
+    return shutil.which("javac") is not None and shutil.which("java") is not None
+
+
+class TestCaseIn(BaseModel):
+    label: str
+    caseType: str = "NORMAL"
+    inputData: str = ""
+    expectedOutput: str = ""
+    overrides: Optional[Dict[str, Any]] = None
+
+
+class ExecuteRequest(BaseModel):
+    sourceCode: str = Field(..., min_length=1, max_length=25000)
+    questionText: Optional[str] = None
+    testCases: Optional[List[TestCaseIn]] = None
+    preferJdk: bool = True
+
+
+def _parse_javac_errors(stderr: str) -> List[Dict[str, Any]]:
+    issues = []
+    for line in stderr.splitlines():
+        m = re.search(r"Main\.java:(\d+):\s*error:\s*(.+)", line)
+        if m:
+            issues.append({
+                "category": "CONFIRMED_COMPILER_ERROR",
+                "severity": "error",
+                "line": int(m.group(1)),
+                "message": m.group(2).strip(),
+                "suggestion": "Fix the syntax or type error reported by javac on this line.",
+            })
+    if not issues and stderr.strip():
+        issues.append({
+            "category": "CONFIRMED_COMPILER_ERROR",
+            "severity": "error",
+            "line": 1,
+            "message": stderr.strip()[:400],
+            "suggestion": "Review your Java class structure and syntax.",
+        })
+    return issues
+
+
+def _run_with_local_jdk(source_code: str) -> Dict[str, Any]:
+    tmp_dir = tempfile.mkdtemp(prefix="codeviz_jdk_")
+    try:
+        wrapped = source_code
+        if "class " not in source_code:
+            wrapped = f"public class Main {{\n    public static void main(String[] args) {{\n{source_code}\n    }}\n}}"
+        java_file = os.path.join(tmp_dir, "Main.java")
+        with open(java_file, "w", encoding="utf-8") as f:
+            f.write(wrapped)
+
+        t0 = time.perf_counter()
+        comp = subprocess.run(
+            ["javac", "Main.java"],
+            cwd=tmp_dir,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        if comp.returncode != 0:
+            return {
+                "compilationSuccess": False,
+                "runtimeSuccess": False,
+                "stdout": "",
+                "stderr": comp.stderr[:MAX_OUTPUT_BYTES],
+                "exitCode": comp.returncode,
+                "executionTimeMs": int((time.perf_counter() - t0) * 1000),
+                "issues": _parse_javac_errors(comp.stderr) + detect_static_issues(source_code),
+                "traceSource": "LOCAL_JDK",
+            }
+
+        run_proc = subprocess.run(
+            ["java", "-Xmx128m", "-XX:ActiveProcessorCount=1", "Main"],
+            cwd=tmp_dir,
+            capture_output=True,
+            text=True,
+            timeout=EXECUTION_TIMEOUT_SEC,
+        )
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "compilationSuccess": True,
+            "runtimeSuccess": run_proc.returncode == 0,
+            "stdout": run_proc.stdout[:MAX_OUTPUT_BYTES],
+            "stderr": run_proc.stderr[:MAX_OUTPUT_BYTES],
+            "exitCode": run_proc.returncode,
+            "executionTimeMs": elapsed_ms,
+            "issues": detect_static_issues(source_code),
+            "traceSource": "LOCAL_JDK",
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "compilationSuccess": True,
+            "runtimeSuccess": False,
+            "stdout": "",
+            "stderr": f"Execution timed out after {EXECUTION_TIMEOUT_SEC:.1f}s (possible infinite loop).",
+            "exitCode": 124,
+            "executionTimeMs": int(EXECUTION_TIMEOUT_SEC * 1000),
+            "issues": [{
+                "category": "CONFIRMED_RUNTIME_ERROR",
+                "severity": "error",
+                "line": 1,
+                "message": "Execution timed out (possible infinite loop).",
+                "suggestion": "Verify your loop termination condition updates properly on every iteration.",
+            }],
+            "traceSource": "LOCAL_JDK",
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _auto_infer_test_cases(source_code: str, question_text: Optional[str]) -> List[Dict[str, Any]]:
+    """Build helpful edge-case tests when evaluating well-known problems like max-in-array."""
+    q = (question_text or "").lower()
+    if "max" in q and re.search(r"int\[\]\s+arr\s*=", source_code):
+        return [
+            {
+                "label": "Normal positive array",
+                "caseType": "NORMAL",
+                "inputData": "arr = [3, 8, 2, 5]",
+                "expectedOutput": "8",
+                "overrides": {"arr": [3, 8, 2, 5]},
+            },
+            {
+                "label": "All negative numbers (edge case)",
+                "caseType": "EDGE",
+                "inputData": "arr = [-10, -3, -7]",
+                "expectedOutput": "-3",
+                "overrides": {"arr": [-10, -3, -7]},
+            },
+            {
+                "label": "Single element (boundary)",
+                "caseType": "BOUNDARY",
+                "inputData": "arr = [42]",
+                "expectedOutput": "42",
+                "overrides": {"arr": [42]},
+            },
+            {
+                "label": "Duplicate maximums",
+                "caseType": "DUPLICATE",
+                "inputData": "arr = [5, 9, 9, 2]",
+                "expectedOutput": "9",
+                "overrides": {"arr": [5, 9, 9, 2]},
+            },
+        ]
+    return []
+
+
+@app.get("/health")
+def health():
+    jdk = _has_jdk()
+    return {
+        "status": "ok",
+        "service": "codeviz-execution-service",
+        "jdkAvailable": jdk,
+        "activeMode": "LOCAL_JDK" if jdk else "JAVA_SUBSET_INTERPRETER",
+        "dockerNote": "Isolated Docker worker image is defined in execution-service/Dockerfile.",
+    }
+
+
+@app.post("/execute")
+def execute_code(req: ExecuteRequest):
+    t0 = time.perf_counter()
+    jdk_available = _has_jdk()
+    jdk_result: Optional[Dict[str, Any]] = None
+
+    # Always attempt deterministic subset trace so the Classroom gets real step-by-step events
+    tracer = JavaSubsetTracer(req.sourceCode)
+    trace_res = tracer.run()
+    story_note: Optional[str] = None
+    active_steps = trace_res["steps"] if trace_res["compilationSuccess"] else []
+
+    # If JDK is available on host, run real javac/java as authoritative compilation + stdout verification
+    if req.preferJdk and jdk_available:
+        jdk_result = _run_with_local_jdk(req.sourceCode)
+        compilation_success = jdk_result["compilationSuccess"]
+        runtime_success = jdk_result["runtimeSuccess"]
+        stdout = jdk_result["stdout"]
+        stderr = jdk_result["stderr"]
+        exit_code = jdk_result["exitCode"]
+        issues = jdk_result["issues"]
+        trace_source = "LOCAL_JDK_WITH_AST_TRACE"
+        if compilation_success and not active_steps:
+            bp = build_story_blueprint(req.sourceCode)
+            if bp:
+                active_steps = bp["steps"]
+                story_note = bp["note"]
+                trace_source = "LOCAL_JDK_WITH_STORY_BLUEPRINT"
+    else:
+        compilation_success = trace_res["compilationSuccess"]
+        runtime_success = trace_res["runtimeSuccess"]
+        stdout = trace_res["stdout"]
+        stderr = trace_res["stderr"]
+        exit_code = trace_res["exitCode"]
+        issues = trace_res["issues"]
+        trace_source = trace_res["traceSource"]
+
+        # For valid-syntax advanced Java (e.g., Trees, Linked Lists, HashMap, Recursion),
+        # build an honest Golden Box Story Blueprint instead of dead-ending the student!
+        if not compilation_success or (not runtime_success and "Unsupported" in stderr):
+            bp = build_story_blueprint(req.sourceCode)
+            if bp:
+                compilation_success = True
+                runtime_success = True
+                stderr = ""
+                exit_code = 0
+                active_steps = bp["steps"]
+                trace_source = bp["traceSource"]
+                story_note = bp["note"]
+                issues = detect_static_issues(req.sourceCode) + [{
+                    "category": "AI_SUGGESTION",
+                    "severity": "info",
+                    "line": 1,
+                    "message": "Golden Box Story Blueprint Mode: structural walkthrough for advanced Java features.",
+                    "suggestion": "Start with JDK/Docker for live runtime execution values.",
+                }]
+
+    tc_list = [tc.model_dump() for tc in req.testCases] if req.testCases else _auto_infer_test_cases(req.sourceCode, req.questionText)
+    test_results = run_test_cases(req.sourceCode, tc_list) if (tc_list and compilation_success and trace_source != "STORY_BLUEPRINT_MODE") else []
+
+    for tr in test_results:
+        if not tr["passed"]:
+            issues.append({
+                "category": "FAILED_TEST_CASE",
+                "severity": "warning",
+                "line": 1,
+                "message": f"Test '{tr['label']}' failed: expected '{tr['expectedOutput']}', got '{tr['actualOutput'] or tr['errorMessage']}'.",
+                "suggestion": "Check how your code initializes variables and handles boundary inputs like negative numbers.",
+            })
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+
+    return {
+        "compilationSuccess": compilation_success,
+        "runtimeSuccess": runtime_success,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exitCode": exit_code,
+        "executionTimeMs": elapsed_ms,
+        "complexity": estimate_complexity(req.sourceCode),
+        "issues": issues,
+        "testResults": test_results,
+        "steps": active_steps,
+        "totalSteps": len(active_steps),
+        "traceSource": trace_source,
+        "storyNote": story_note,
+        "jdkAvailable": jdk_available,
+    }

@@ -1,0 +1,465 @@
+"""
+Deterministic, execution-trace-grounded bilingual teacher (English + conversational Tamil).
+
+Never invents variable values or execution order — every explanation is constructed
+directly from the verified execution step payload provided by the execution engine.
+Used both as the default offline mode (when LLM_PROVIDER=none) and as a fallback if
+the configured LLM API fails or is unreachable.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+
+def _fmt_vars(variables: Dict[str, Any]) -> str:
+    if not variables:
+        return "none yet"
+    return ", ".join(f"{k} = {v}" for k, v in variables.items())
+
+
+def explain_step(step: Dict[str, Any], language: str = "en") -> Dict[str, str]:
+    event = step.get("event", "")
+    expr = step.get("expression", "")
+    result = step.get("evaluatedResult") or ""
+    line = step.get("line", 1)
+    variables = step.get("variables") or {}
+    target = step.get("targetName") or ""
+    ptr_idx = step.get("pointerIndex")
+    cond_res = step.get("conditionResult")
+    extra = step.get("extra") or {}
+
+    if language == "ta":
+        if event == "ARRAY_INITIALIZED":
+            val = variables.get(target, [])
+            return {
+                "explanation": (
+                    f"வரி {line}-இல் '{target}' என்ற array உருவாக்கப்படுகிறது. "
+                    f"இதில் {len(val)} பெட்டிகள் (0 முதல் {max(0, len(val)-1)} வரை index) உள்ளன: {val}."
+                ),
+                "tip": "Java-வில் array index எப்போதும் 0-இல் இருந்து தொடங்கும்!",
+                "emotion": "happy",
+            }
+        if event == "VARIABLE_INITIALIZED":
+            val = variables.get(target, result)
+            return {
+                "explanation": (
+                    f"வரி {line}-இல் '{target}' என்ற variable box உருவாக்கி, அதில் {val} என்ற மதிப்பை சேமிக்கிறோம்."
+                ),
+                "tip": "ஒரு variable என்பது பெயர் கொண்ட சிறிய storage box போல நினைத்துக் கொள்ளுங்கள்.",
+                "emotion": "explaining",
+            }
+        if event == "VARIABLE_UPDATED":
+            old_v = extra.get("oldValue")
+            new_v = extra.get("newValue", variables.get(target))
+            if "++" in expr:
+                return {
+                    "explanation": f"வரி {line}-இல் '{target}' மதிப்பு 1 அதிகரிக்கிறது ({result}). இப்போது pointer அடுத்த பெட்டிக்கு நகரும்!",
+                    "tip": f"தற்போதைய மதிப்பு: {target} = {variables.get(target)}.",
+                    "emotion": "explaining",
+                }
+            return {
+                "explanation": (
+                    f"வரி {line}-இல் '{target}' box-இன் மதிப்பை {old_v}-இலிருந்து {new_v}-ஆக மாற்றுகிறோம்! "
+                    f"காரணம்: {expr}."
+                ),
+                "tip": f"தற்போதைய memory நிலை: {_fmt_vars(variables)}",
+                "emotion": "celebrating" if target in ("max", "min", "sum", "foundIndex") else "explaining",
+            }
+        if event == "ARRAY_UPDATED":
+            idx = extra.get("updatedIndex", ptr_idx)
+            old_v = extra.get("oldValue")
+            new_v = extra.get("newValue")
+            return {
+                "explanation": f"வரி {line}-இல் {target}[{idx}] பெட்டியின் மதிப்பு {old_v}-இலிருந்து {new_v}-ஆக மாற்றப்பட்டது.",
+                "tip": f"புதிய array: {variables.get(target)}",
+                "emotion": "celebrating",
+            }
+        if event == "LOOP_ITERATION_START":
+            if cond_res is True or cond_res is None:
+                return {
+                    "explanation": (
+                        f"Loop நிபந்தனை சரிபார்க்கிறோம்: {expr} ({result}). இது TRUE என்பதால் loop உள்ளே செல்கிறோம்! "
+                        + (f"இப்போது index {ptr_idx}-இல் இருக்கிறோம்." if ptr_idx is not None else "")
+                    ),
+                    "tip": "நிபந்தனை TRUE இருக்கும் வரை loop திரும்பத் திரும்ப இயங்கும்.",
+                    "emotion": "explaining",
+                }
+        if event == "LOOP_COMPLETED":
+            return {
+                "explanation": f"Loop நிபந்தனை ({expr}) FALSE ஆகிவிட்டது! எனவே loop முடிந்து அடுத்த வரிக்கு செல்கிறோம்.",
+                "tip": "எல்லா உறுப்புகளையும் பார்த்து முடித்துவிட்டோம்!",
+                "emotion": "happy",
+            }
+        if event == "CONDITION_EVALUATED":
+            if cond_res:
+                return {
+                    "explanation": f"வரி {line}-இல் ஒப்பீடு செய்கிறோம்: {expr} → {result}. இது TRUE! அதனால் if-க்கு உள்ளே உள்ள code இயங்கும்.",
+                    "tip": "TRUE என்றால் பச்சை பாதையைப் பின்பற்றுகிறோம்.",
+                    "emotion": "happy",
+                }
+            return {
+                "explanation": f"வரி {line}-இல் ஒப்பீடு செய்கிறோம்: {expr} → {result}. இது FALSE என்பதால் if உள்ளே உள்ள code-ஐ தவிர்த்துவிடுவோம்.",
+                "tip": "FALSE என்றால் இந்த மாற்றம் தேவையில்லை — பாதுகாப்பாக அடுத்த படிக்குச் செல்லலாம்!",
+                "emotion": "thinking",
+            }
+        if event == "STACK_INITIALIZED":
+            return {
+                "explanation": f"வரி {line}-இல் '{target}' என்ற Stack (LIFO - கடைசியில் வைத்தது முதலில் வெளியே) உருவாக்கப்படுகிறது.",
+                "tip": "தட்டுகளை ஒன்றன் மேல் ஒன்றாக வைப்பது போல நினைத்துக் கொள்ளுங்கள்!",
+                "emotion": "happy",
+            }
+        if event == "STACK_PUSH":
+            return {
+                "explanation": f"Stack-இன் மேலே {extra.get('value')} மதிப்பை push செய்கிறோம்.",
+                "tip": f"தற்போதைய Stack: {variables.get(target)}",
+                "emotion": "happy",
+            }
+        if event == "STACK_POP":
+            return {
+                "explanation": f"Stack-இன் மேலிருந்து {extra.get('value')} மதிப்பை pop செய்கிறோம் (LIFO).",
+                "tip": f"மீதமுள்ள Stack: {variables.get(target)}",
+                "emotion": "surprised",
+            }
+        if event == "QUEUE_INITIALIZED":
+            return {
+                "explanation": f"வரி {line}-இல் '{target}' என்ற Queue (FIFO - முதலில் வந்தது முதலில் செல்லும்) உருவாக்கப்படுகிறது.",
+                "tip": "டிக்கெட் கவுண்டர் வரிசை போல நினைத்துக் கொள்ளுங்கள்!",
+                "emotion": "happy",
+            }
+        if event == "QUEUE_ENQUEUE":
+            return {
+                "explanation": f"வரிசையின் பின்னால் {extra.get('value')} சேர்க்கப்படுகிறது.",
+                "tip": f"தற்போதைய Queue: {variables.get(target)}",
+                "emotion": "happy",
+            }
+        if event == "QUEUE_DEQUEUE":
+            return {
+                "explanation": f"வரிசையின் முன்பக்கத்திலிருந்து {extra.get('value')} வெளியே செல்கிறது (FIFO).",
+                "tip": f"மீதமுள்ள Queue: {variables.get(target)}",
+                "emotion": "surprised",
+            }
+        if event == "OUTPUT_PRINTED":
+            return {
+                "explanation": f"வரி {line}-இல் '{extra.get('printed', result)}' என்ற வெளியீடு திரையில் அச்சிடப்படுகிறது!",
+                "tip": "System.out.println() முடிவை student பார்க்க திரையில் காட்டும்.",
+                "emotion": "celebrating",
+            }
+        if event == "EXCEPTION_RAISED":
+            return {
+                "explanation": f"அச்சச்சோ! வரி {line}-இல் runtime error ஏற்பட்டது: {expr}.",
+                "tip": "இந்தப் படிக்கு முந்தைய index மற்றும் variable மதிப்புகளைச் சரிபாருங்கள்.",
+                "emotion": "surprised",
+            }
+        if event == "STORY_SUMMON_TOOLBOX":
+            return {
+                "explanation": f"வரி {line}: Java-வின் சிறப்பு உதவிப் பெட்டியை (toolbox) நமது கதைக்குள் அழைக்கிறோம்: `{expr}`.",
+                "tip": "இதனால் Ready-made கருவிகளை மீண்டும் எழுதாமல் எளிதாகப் பயன்படுத்தலாம்!",
+                "emotion": "happy",
+            }
+        if event == "STORY_CLASS_BLUEPRINT":
+            return {
+                "explanation": f"வரி {line}: '{target}' என்ற தங்க வரைபடத்தை (class blueprint) உருவாக்குகிறோம். இந்த கதையின் எல்லாப் பெட்டிகளும் இங்கேதான் வாழும்!",
+                "tip": "Blueprint mode: உண்மையான memory values பார்க்க JDK/Docker உடன் இயக்கலாம்.",
+                "emotion": "happy",
+            }
+        if event == "STORY_METHOD_PORTAL":
+            return {
+                "explanation": f"வரி {line}: `{expr}` என்ற செயல் அறைக்குள் (method) நுழைகிறோம் — ஒரு குறிப்பிட்ட பணியைச் செய்யும் தனி மந்திர அறை!",
+                "tip": f"எதிர்பார்க்கப்படும் விடை: {result}.",
+                "emotion": "explaining",
+            }
+        if event == "STORY_RETURN_TREASURE":
+            return {
+                "explanation": f"வரி {line}: இந்த அறை தனது வேலையை முடித்து தங்கப் பொக்கிஷத்தைத் (answer) திருப்பி அனுப்புகிறது: `{expr}`!",
+                "tip": "return வரி கிடைத்ததும் control மீண்டும் அழைத்த இடத்திற்குச் செல்லும்.",
+                "emotion": "celebrating",
+            }
+        if event == "STORY_ACTION_STEP":
+            return {
+                "explanation": f"வரி {line}: நமது கதையின் அடுத்த கட்டம் — `{expr}`.",
+                "tip": "இது Story Blueprint விளக்கம்; ஒவ்வொரு வரியும் திட்டப்படி என்ன செய்கிறது என்பதை காட்டுகிறது.",
+                "emotion": "explaining",
+            }
+        return {
+            "explanation": f"வரி {line}: {expr} ({result}). தற்போதைய மதிப்புகள்: {_fmt_vars(variables)}.",
+            "tip": "ஒவ்வொரு வரியையும் பொறுமையாகப் படித்து பாருங்கள்!",
+            "emotion": "explaining",
+        }
+
+    # --- English (Beginner-friendly, warm, exact trace values) ---
+    if event == "ARRAY_INITIALIZED":
+        val = variables.get(target, [])
+        return {
+            "explanation": (
+                f"On line {line}, we create an array (a row of numbered storage boxes) called '{target}' "
+                f"with {len(val)} items (indices 0 to {max(0, len(val)-1)}): {val}."
+            ),
+            "tip": "In Java, array indexing always starts at 0 — not 1!",
+            "emotion": "happy",
+        }
+    if event == "VARIABLE_INITIALIZED":
+        val = variables.get(target, result)
+        return {
+            "explanation": (
+                f"On line {line}, we create a labelled box named '{target}' and store the value {val} inside it."
+            ),
+            "tip": "Think of a variable as a named box that holds one value at a time.",
+            "emotion": "explaining",
+        }
+    if event == "VARIABLE_UPDATED":
+        old_v = extra.get("oldValue")
+        new_v = extra.get("newValue", variables.get(target))
+        if "++" in expr:
+            return {
+                "explanation": f"We bump '{target}' up by 1 ({result}), moving our pointer to the next box!",
+                "tip": f"Updated pointer: {target} = {variables.get(target)}.",
+                "emotion": "explaining",
+            }
+        return {
+            "explanation": (
+                f"We replace the value inside '{target}' from {old_v} to {new_v} using '{expr}'."
+            ),
+            "tip": f"Memory right now: {_fmt_vars(variables)}",
+            "emotion": "celebrating" if target in ("max", "min", "sum", "foundIndex") else "explaining",
+        }
+    if event == "ARRAY_UPDATED":
+        idx = extra.get("updatedIndex", ptr_idx)
+        old_v = extra.get("oldValue")
+        new_v = extra.get("newValue")
+        return {
+            "explanation": f"We update box {target}[{idx}] from {old_v} to {new_v}.",
+            "tip": f"Array now looks like: {variables.get(target)}",
+            "emotion": "celebrating",
+        }
+    if event == "LOOP_ITERATION_START":
+        return {
+            "explanation": (
+                f"Checking loop condition '{expr}': {result}. Because it is TRUE, we enter the loop body"
+                + (f" at index {ptr_idx}." if ptr_idx is not None else ".")
+            ),
+            "tip": "A loop keeps repeating as long as its condition evaluates to TRUE.",
+            "emotion": "explaining",
+        }
+    if event == "LOOP_COMPLETED":
+        return {
+            "explanation": f"Loop check '{expr}' evaluated to FALSE ({result}), so we exit the loop cleanly!",
+            "tip": "Great job — every element in range has been visited.",
+            "emotion": "happy",
+        }
+    if event == "CONDITION_EVALUATED":
+        if cond_res:
+            return {
+                "explanation": f"Decision time on line {line}: '{expr}' → {result}. Since it is TRUE, we run the code inside the if block!",
+                "tip": "Green path! The condition passed.",
+                "emotion": "happy",
+            }
+        return {
+            "explanation": f"Decision time on line {line}: '{expr}' → {result}. Since it is FALSE, we skip the if block and keep our current values.",
+            "tip": "Not every check needs an update — skipping is completely normal!",
+            "emotion": "thinking",
+        }
+    if event == "STACK_INITIALIZED":
+        return {
+            "explanation": f"We create an empty Stack named '{target}' — it follows LIFO (Last In, First Out).",
+            "tip": "Picture a stack of plates: you add and take from the top!",
+            "emotion": "happy",
+        }
+    if event == "STACK_PUSH":
+        return {
+            "explanation": f"We push {extra.get('value')} onto the top of '{target}'.",
+            "tip": f"Stack (bottom → top): {variables.get(target)}",
+            "emotion": "happy",
+        }
+    if event == "STACK_POP":
+        return {
+            "explanation": f"We pop {extra.get('value')} off the top of '{target}' (LIFO).",
+            "tip": f"Remaining stack: {variables.get(target)}",
+            "emotion": "surprised",
+        }
+    if event == "QUEUE_INITIALIZED":
+        return {
+            "explanation": f"We create an empty Queue named '{target}' — it follows FIFO (First In, First Out).",
+            "tip": "Picture a ticket line: the first person in is served first!",
+            "emotion": "happy",
+        }
+    if event == "QUEUE_ENQUEUE":
+        return {
+            "explanation": f"{extra.get('value')} joins the back of queue '{target}'.",
+            "tip": f"Queue (front → back): {variables.get(target)}",
+            "emotion": "happy",
+        }
+    if event == "QUEUE_DEQUEUE":
+        return {
+            "explanation": f"{extra.get('value')} leaves the front of queue '{target}' (FIFO).",
+            "tip": f"Remaining queue: {variables.get(target)}",
+            "emotion": "surprised",
+        }
+    if event == "OUTPUT_PRINTED":
+        return {
+            "explanation": f"Line {line} prints '{extra.get('printed', result)}' to the console output!",
+            "tip": "Output lets us see the final answer produced by the program.",
+            "emotion": "celebrating",
+        }
+    if event == "EXCEPTION_RAISED":
+        return {
+            "explanation": f"Oops! Line {line} hit a runtime error: {expr}.",
+            "tip": "Inspect the variable values right before this step to see why it happened.",
+            "emotion": "surprised",
+        }
+    if event == "STORY_SUMMON_TOOLBOX":
+        return {
+            "explanation": f"Line {line} unlocks a helper toolbox from Java's library: `{expr}` — ready-made magic we don't have to build from scratch!",
+            "tip": "Think of imports as bringing a specialized kit onto your workbench.",
+            "emotion": "happy",
+        }
+    if event == "STORY_CLASS_BLUEPRINT":
+        return {
+            "explanation": f"Line {line} opens the golden blueprint for `{target}`! Every box and action in this story lives inside this castle.",
+            "tip": "Story Blueprint mode: connect JDK/Docker for live runtime memory values.",
+            "emotion": "happy",
+        }
+    if event == "STORY_METHOD_PORTAL":
+        return {
+            "explanation": f"Line {line} defines the action portal `{expr}` — a dedicated room built to perform one clear mission.",
+            "tip": f"Promised treasure type: {result}.",
+            "emotion": "explaining",
+        }
+    if event == "STORY_RETURN_TREASURE":
+        return {
+            "explanation": f"Line {line} hands the finished golden treasure back to whoever called this room: `{expr}`!",
+            "tip": "Once a return runs, the method closes its door and sends the value out.",
+            "emotion": "celebrating",
+        }
+    if event == "STORY_ACTION_STEP":
+        return {
+            "explanation": f"Line {line} carries the story forward with `{expr}`.",
+            "tip": "This structural walkthrough helps you visualize every line of any Java program.",
+            "emotion": "explaining",
+        }
+    return {
+        "explanation": f"Line {line}: {expr} ({result}). Current values: {_fmt_vars(variables)}.",
+        "tip": "Take your time and replay any step if something feels fast!",
+        "emotion": "explaining",
+    }
+
+
+def answer_doubt_offline(
+    student_question: str,
+    selected_line: str,
+    line_number: int,
+    step_number: int,
+    variables: Dict[str, Any],
+    event_type: str,
+    evaluated_result: Optional[str],
+    language: str = "en",
+    original_question: str = "",
+) -> Dict[str, Any]:
+    q_low = student_question.lower()
+    vars_summary = _fmt_vars(variables)
+    is_ta = language == "ta"
+
+    # Special rich contextual answer for assigning arr[i] to max
+    if "max" in selected_line and ("arr[" in selected_line or "max" in q_low):
+        arr = variables.get("arr")
+        idx = variables.get("i")
+        cur_max = variables.get("max")
+        elem = arr[idx] if isinstance(arr, list) and isinstance(idx, int) and 0 <= idx < len(arr) else None
+        if is_ta:
+            return {
+                "answer": f"வரி {line_number} (`{selected_line.strip()}`) மிக முக்கியமான இடம்! தற்போது வரை பார்த்த எண்களில் {elem if elem is not None else 'இந்த புதிய எண்'} பெரியதாக இருப்பதால், அதை `max` box-இல் சேமிக்கிறோம்.",
+                "whyNeeded": "புதிய பெரிய எண்ணை `max`-இல் சேமிக்காவிட்டால், loop முடிந்ததும் நமது மிகப்பெரிய விடை தொலைந்துவிடும்.",
+                "currentValues": vars_summary,
+                "simpleExample": "ஒரு போட்டியில் 'தற்போதைய அதிகபட்ச மதிப்பெண்' எழுதி வைத்திருக்கும் பலகை போல — அதைவிட அதிகம் எடுத்தவர் வந்தால் புதிய மதிப்பெண்ணை மாற்றி எழுதுகிறோம்!",
+                "replayRecommended": True,
+                "suggestedEmotion": "encouraging",
+                "followUpPrompt": "இந்தப் படியை மீண்டும் replay செய்து `max` box மாறுவதைப் பார்க்கலாமா?",
+            }
+        return {
+            "answer": (
+                f"On line {line_number} (`{selected_line.strip()}`), we just found a number bigger than our current champion! "
+                + (f"Since `arr[{idx}]` ({elem}) beat our previous `max`, we store it inside `max`." if elem is not None else "So we update `max` to remember it.")
+            ),
+            "whyNeeded": (
+                "If we didn't update `max`, the program would forget the biggest number it saw and return an older, smaller value when the loop ends."
+            ),
+            "currentValues": f"Right now at Step {step_number}: {vars_summary}" + (f" (max = {cur_max})" if cur_max is not None else ""),
+            "simpleExample": (
+                "Imagine keeping a high-score board: if the score says 3 and a player scores 8, you erase 3 and write 8. Later when someone scores 2, you keep 8!"
+            ),
+            "replayRecommended": True,
+            "suggestedEmotion": "encouraging",
+            "followUpPrompt": "Also check: what happens if every number in `arr` were negative and we started with `int max = 0;`?",
+        }
+
+    # General contextual answer about loops
+    if "for (" in selected_line or "while (" in selected_line or "loop" in q_low:
+        if is_ta:
+            return {
+                "answer": f"வரி {line_number} (`{selected_line.strip()}`) ஒரு loop. ஒரே வேலையை array-இல் உள்ள ஒவ்வொரு element-க்கும் திரும்பத் திரும்ப செய்ய இது உதவுகிறது.",
+                "whyNeeded": "இல்லையென்றால் ஒவ்வொரு index-க்கும் தனித்தனியாக code எழுத வேண்டியிருக்கும்!",
+                "currentValues": vars_summary,
+                "simpleExample": "வகுப்பில் உள்ள எல்லா மாணவர்களின் வருகைப் பதிவை ஒவ்வொன்றாகப் படிப்பது போல.",
+                "replayRecommended": True,
+                "suggestedEmotion": "explaining",
+                "followUpPrompt": "Loop index (`i`) ஒவ்வொரு முறையும் எவ்வாறு நகர்கிறது என்று replay செய்து பார்க்கலாமா?",
+            }
+        return {
+            "answer": f"Line {line_number} (`{selected_line.strip()}`) controls a loop so the program can repeat the same check for every item automatically.",
+            "whyNeeded": "Without a loop, you'd have to copy-paste the same `if` check for every single index — and it wouldn't work for arrays of unknown length!",
+            "currentValues": f"At Step {step_number}: {vars_summary} | Evaluation: {evaluated_result or event_type}",
+            "simpleExample": "Think of checking attendance down a row of desks: start at desk 0, check, move to desk 1, stop when you run out of desks.",
+            "replayRecommended": True,
+            "suggestedEmotion": "explaining",
+            "followUpPrompt": "Want to step backward and watch the pointer move one index at a time?",
+        }
+
+    # Negative edge-case question
+    if "negative" in q_low or "0" in q_low and "max" in q_low:
+        if is_ta:
+            return {
+                "answer": "சிறப்பான கேள்வி! `int max = 0;` என்று வைத்தால், `arr = {-10, -3, -7}` போன்ற negative array-இல் எந்த எண்ணும் 0-ஐ விடப் பெரியது இல்லை — எனவே தவறாக `0` என்றே விடை வரும்!",
+                "whyNeeded": "`max`-ஐ `arr[0]` (array காலி இல்லை என்பதை உறுதிப்படுத்திய பின்) அல்லது `Integer.MIN_VALUE` என்று தொடங்குவதே பாதுகாப்பானது.",
+                "currentValues": vars_summary,
+                "simpleExample": "`{-10, -3, -7}`-இல் உண்மையான மிகப்பெரிய எண் `-3`, `0` அல்ல!",
+                "replayRecommended": True,
+                "suggestedEmotion": "celebrating",
+                "followUpPrompt": "நீங்கள் `int max = arr[0];` என்று மாற்றி மீண்டும் test cases இயக்கிப் பார்க்கலாம்!",
+            }
+        return {
+            "answer": "Great catch! If you initialize `int max = 0;` and pass `{-10, -3, -7}`, no element is greater than 0 — so the program wrongly returns `0` even though `0` isn't even in the array!",
+            "whyNeeded": "Initializing `int max = arr[0];` (after checking `arr.length > 0`) or `Integer.MIN_VALUE` guarantees negative arrays work correctly.",
+            "currentValues": f"At Step {step_number}: {vars_summary}",
+            "simpleExample": "Between `-10`, `-3`, and `-7`, `-3` is the warmest temperature — definitely not `0`!",
+            "replayRecommended": True,
+            "suggestedEmotion": "celebrating",
+            "followUpPrompt": "Try changing `int max = 0;` to `int max = arr[0];` in the editor and re-run the tests!",
+        }
+
+    # Fallback grounded answer for any other line/question
+    if is_ta:
+        return {
+            "answer": f"வரி {line_number}-இல் (`{selected_line.strip()}`) இப்போது `{event_type}` நடைபெறுகிறது. {('முடிவு: ' + str(evaluated_result)) if evaluated_result else ''}",
+            "whyNeeded": f"இந்த படி உங்கள் கேள்விக்கான ('{original_question or 'நிரல் ஓட்டம்'}') தீர்வை படிப்படியாக உருவாக்க உதவுகிறது.",
+            "currentValues": vars_summary,
+            "simpleExample": f"இப்போது இந்த line இயங்கியதும் memory-இல் உள்ள values: {vars_summary}.",
+            "replayRecommended": True,
+            "suggestedEmotion": "encouraging",
+            "followUpPrompt": "வேண்டுமானால் இந்த step-ஐ மீண்டும் replay செய்து பார்க்கலாம், அல்லது வேறு குறிப்பிட்ட வரியைப் பற்றி கேளுங்கள்!",
+        }
+    return {
+        "answer": (
+            f"Right now at Step {step_number} (Line {line_number}: `{selected_line.strip()}`), "
+            f"the program is performing `{event_type}`"
+            + (f", which evaluated to **{evaluated_result}**." if evaluated_result else ".")
+        ),
+        "whyNeeded": (
+            f"This operation updates or checks program state needed to solve: "
+            f"\"{original_question or 'your Java program'}\"."
+        ),
+        "currentValues": f"Current verified memory snapshot: {vars_summary}",
+        "simpleExample": "Try comparing the boxes before this step (click Previous) and right after this step (click Next) to spot what changed!",
+        "replayRecommended": True,
+        "suggestedEmotion": "encouraging",
+        "followUpPrompt": "Notice: this explanation is grounded directly in the execution trace. Set an LLM API key in `.env` for deeper open-ended Q&A!",
+    }
