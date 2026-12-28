@@ -56,6 +56,15 @@ class TranslateRequest(BaseModel):
     targetLanguage: str = "ta"
 
 
+@app.api_route("/", methods=["GET", "HEAD"])
+def root():
+    return {
+        "status": "ok",
+        "service": "codeviz-ai-service",
+        "health": "/health",
+    }
+
+
 @app.get("/health")
 def health():
     llm = get_llm_status()

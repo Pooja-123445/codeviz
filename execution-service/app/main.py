@@ -186,6 +186,16 @@ def _auto_infer_test_cases(source_code: str, question_text: Optional[str]) -> Li
     return []
 
 
+@app.api_route("/", methods=["GET", "HEAD"])
+def root():
+    return {
+        "status": "ok",
+        "service": "codeviz-execution-service",
+        "health": "/health",
+        "jdkAvailable": _has_jdk(),
+    }
+
+
 @app.get("/health")
 def health():
     jdk = _has_jdk()
