@@ -296,24 +296,49 @@ export default function PracticePage() {
             />
 
             {/* Optional Reference Solution Panel — ONLY visible when user clicks "View Code" */}
-            {showSolution && (
-              <div className="border-t border-amber-200 bg-amber-50/60 p-4">
+            {showSolution ? (
+              <div className="border-t border-amber-200 bg-amber-50/70 p-4">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <p className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
                     <Code2 className="h-4 w-4" />
-                    {isTa ? 'மாதிரி தீர்வு (Reference Solution)' : 'Reference Solution (Only shown because you clicked View Code)'}
+                    {isTa ? 'முழு சரியான தீர்வு (Full Solution)' : 'Complete Correct Solution'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setCode(selected.starterCode)}
-                    className="rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-600"
-                  >
-                    {isTa ? 'எடிட்டரில் போடு' : 'Load into Editor'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigator.clipboard?.writeText(selected.starterCode)}
+                      className="rounded-lg border border-amber-400 bg-white px-3 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                    >
+                      Copy Code
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCode(selected.starterCode)}
+                      className="rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-600"
+                    >
+                      {isTa ? 'எடிட்டரில் போடு' : 'Load into Editor'}
+                    </button>
+                  </div>
                 </div>
-                <pre className="max-h-56 overflow-auto rounded-xl bg-[#0F172A] p-3.5 font-mono text-xs leading-5 text-amber-100">
+                <pre className="max-h-60 overflow-auto rounded-xl bg-[#0F172A] p-3.5 font-mono text-xs leading-5 text-amber-100">
                   {selected.starterCode}
                 </pre>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink/10 bg-slate-50/80 px-4 py-2.5 text-xs text-slate-600">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-amber-600" />
+                  {isTa
+                    ? 'தீர்வு மறைக்கப்பட்டுள்ளது — முதலில் நீங்களே முயற்சி செய்யுங்கள்!'
+                    : 'Solution is hidden so you can practice freely. Stuck?'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSolution(true)}
+                  className="font-bold text-amber-700 hover:underline"
+                >
+                  {isTa ? 'View Code அழுத்தி முழு தீர்வைப் பார் →' : 'Click View Code to reveal full solution →'}
+                </button>
               </div>
             )}
           </div>

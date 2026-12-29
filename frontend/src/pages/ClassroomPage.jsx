@@ -37,6 +37,7 @@ import { isSpeechSupported, playChalkSound, speakText, stopSpeaking } from '../u
 import ProfViz from '../classroom/ProfViz';
 import ExecutionVisualizer from '../visualizations/ExecutionVisualizer';
 import VirtualBoardModal from '../classroom/VirtualBoardModal';
+import LessonQuizModal from '../classroom/LessonQuizModal';
 
 export default function ClassroomPage() {
   const {
@@ -66,7 +67,10 @@ export default function ClassroomPage() {
   const [replayPulse, setReplayPulse] = useState(0);
   const [autoBootError, setAutoBootError] = useState('');
   const [boardOpen, setBoardOpen] = useState(false);
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [lessonEnded, setLessonEnded] = useState(false);
   const [booting, setBooting] = useState(false);
+  const autoStartedRef = useRef(false);
 
   // Voice & Interactive Tabs state
   const [voiceEnabled, setVoiceEnabled] = useState(false);
@@ -131,6 +135,16 @@ export default function ClassroomPage() {
   const currentStep = steps[Math.min(stepIndex, Math.max(0, totalSteps - 1))] || null;
   const sourceLines = (analysisResult?.sourceCode || draftCode).split('\n');
 
+  // Auto-start teaching the COMPLETE A-to-Z story when entering the classroom!
+  useEffect(() => {
+    if (totalSteps > 0 && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      setStepIndex(0);
+      setLessonEnded(false);
+      setIsPlaying(true);
+    }
+  }, [totalSteps]);
+
   // Auto-play timer
   useEffect(() => {
     if (!isPlaying || totalSteps === 0) return;
@@ -139,6 +153,7 @@ export default function ClassroomPage() {
       setStepIndex((prev) => {
         if (prev >= totalSteps - 1) {
           setIsPlaying(false);
+          setLessonEnded(true);
           return prev;
         }
         return prev + 1;
@@ -230,20 +245,32 @@ export default function ClassroomPage() {
     }
   }
 
+  function reTeachFromLine(lineNum) {
+    const idx = steps.findIndex((s) => s.line === Number(lineNum));
+    const startIdx = idx >= 0 ? idx : 0;
+    setStepIndex(startIdx);
+    setLessonEnded(false);
+    setIsPlaying(true);
+    const el = stepCardRefs.current[startIdx];
+    if (el && bottomTab === 'scroll') {
+      ignoreObserverRef.current = true;
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      setTimeout(() => {
+        ignoreObserverRef.current = false;
+      }, 450);
+    }
+  }
+
   function handleClickCodeLine(lineNum, lineText) {
-    setIsPlaying(false);
-    // Find matching steps on this line; if already on one, cycle to the next occurrence on this line
     const matchingIndices = steps
       .map((s, idx) => (s.line === lineNum ? idx : -1))
       .filter((idx) => idx !== -1);
 
     if (matchingIndices.length > 0) {
-      const currentPos = matchingIndices.indexOf(stepIndex);
-      const nextIdx =
-        currentPos >= 0
-          ? matchingIndices[(currentPos + 1) % matchingIndices.length]
-          : matchingIndices[0];
-      jumpToStep(nextIdx);
+      // Real classroom continuity: re-start teaching the story from this line to the end!
+      setStepIndex(matchingIndices[0]);
+      setLessonEnded(false);
+      setIsPlaying(true);
     } else {
       setSelectedLineNote({
         line: lineNum,
@@ -425,6 +452,19 @@ export default function ClassroomPage() {
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-700" />
             {isTa ? 'மெய்நிகர் பலகை' : 'Virtual Board'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              stopSpeaking();
+              setQuizOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100"
+            title="Take the 5-question comprehension quiz"
+          >
+            <Award className="h-3.5 w-3.5" />
+            {isTa ? '5-கேள்வி தேர்வு' : '5-Q Quiz'}
           </button>
           <Link
             to="/report"
@@ -767,6 +807,80 @@ export default function ClassroomPage() {
           </div>
         </div>
       </div>
+
+      {/* End-of-Lesson Real Classroom Check-In: "Did you understand? Any doubts?" */}
+      {lessonEnded && (
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mt-5 rounded-3xl border-2 border-emerald-400 bg-gradient-to-r from-emerald-50 via-white to-amber-50 p-6 shadow-soft"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <ProfViz emotion="happy" size={88} language={language} showBadge={false} />
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
+                  {isTa ? 'பாடம் முடிந்தது!' : 'Lesson Complete! (A → Z Explained)'}
+                </p>
+                <h2 className="mt-0.5 text-xl font-extrabold text-ink">
+                  {isTa
+                    ? 'புரிந்ததா? ஏதேனும் வரியில் சந்தேகம் உள்ளதா?'
+                    : 'Did you understand the full story? Do you have any doubts?'}
+                </h2>
+                <p className="mt-1 text-xs text-slate-600">
+                  {isTa
+                    ? 'எந்த வரியிலாவது சந்தேகம் இருந்தால் தேர்ந்தெடுக்கவும் — அந்த வரியிலிருந்து கடைசி வரை மீண்டும் கதையாக விளக்குகிறேன்!'
+                    : 'Pick any line below to re-teach continuously from that line to the end, or take the 5-question quiz!'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setQuizOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-4 py-2.5 text-xs font-bold text-white shadow hover:bg-primary-700"
+              >
+                <Award className="h-4 w-4" />
+                {isTa ? '5-கேள்வி தேர்வு எழுது' : 'Take 5-Question Quiz'}
+              </button>
+              <button
+                type="button"
+                onClick={() => openDoubtForLine(currentStep.line, sourceLines[currentStep.line - 1])}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+              >
+                <MessageCircleQuestion className="h-4 w-4" />
+                {isTa ? 'சந்தேகம் கேள்' : 'Ask a Doubt'}
+              </button>
+              <button
+                type="button"
+                onClick={() => reTeachFromLine(steps[0]?.line || 1)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-ink/15 bg-white px-4 py-2.5 text-xs font-bold text-ink hover:bg-canvas"
+              >
+                <RotateCcw className="h-4 w-4" />
+                {isTa ? 'முதலிருந்து மீண்டும்' : 'Replay A → Z'}
+              </button>
+            </div>
+          </div>
+
+          {/* Click any line to re-teach from that line to the end */}
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-emerald-200/70 pt-3">
+            <span className="text-xs font-extrabold text-slate-700">
+              {isTa ? 'இந்த வரியிலிருந்து மீண்டும் விளக்கு:' : 'Have a doubt on a line? Re-teach from:'}
+            </span>
+            {Array.from(new Set(steps.map((s) => s.line))).map((ln) => (
+              <button
+                key={ln}
+                type="button"
+                onClick={() => reTeachFromLine(ln)}
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-mono text-xs font-bold text-amber-900 shadow-sm hover:bg-amber-100"
+              >
+                Line {ln} → End
+              </button>
+            ))}
+          </div>
+        </motion.div>
+      )}
 
       {/* BOTTOM SECTION: Scroll-to-Explain Timeline & Interactive Dry Run Table */}
       <div className="mt-6 rounded-3xl border border-ink/10 bg-white p-5 shadow-soft">
@@ -1185,6 +1299,17 @@ export default function ClassroomPage() {
         language={language}
         onToggleLanguage={toggleLanguage}
         onAwardXp={(xp) => awardXp(xp)}
+      />
+
+      {/* 5-Question End-of-Lesson Concept Quiz */}
+      <LessonQuizModal
+        open={quizOpen}
+        onClose={() => setQuizOpen(false)}
+        steps={steps}
+        analysisResult={analysisResult}
+        language={language}
+        onAwardXp={(xp) => awardXp(xp)}
+        onReviewLine={(ln) => reTeachFromLine(ln)}
       />
     </div>
   );
