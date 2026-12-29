@@ -9,8 +9,10 @@ import {
   ArrowRight,
   Clock,
   BookOpen,
+  Award,
+  Zap,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { ALL_BADGES, useApp } from '../context/AppContext';
 import { SAMPLE_QUESTIONS } from '../data/sampleQuestions';
 
 export default function DashboardPage() {
@@ -23,6 +25,7 @@ export default function DashboardPage() {
     setDraftCode,
     setSelectedSampleId,
     health,
+    gamification,
   } = useApp();
   const navigate = useNavigate();
   const isTa = language === 'ta';
@@ -67,10 +70,10 @@ export default function DashboardPage() {
       {/* Key Metrics */}
       <div className="mt-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
         {[
-          { icon: Clock, label: isTa ? 'சமர்ப்பிப்புகள்' : 'Submissions', value: history.length, color: 'text-primary-600 bg-primary-50' },
+          { icon: Zap, label: isTa ? 'மொத்த XP' : 'Total XP', value: `${gamification.xp} XP`, color: 'text-amber-600 bg-amber-50' },
           { icon: CheckCircle2, label: isTa ? 'முடித்த பாடங்கள்' : 'Completed Lessons', value: completedCount, color: 'text-emerald-600 bg-emerald-50' },
-          { icon: Bookmark, label: isTa ? 'சேமித்த விளக்கங்கள்' : 'Saved Lessons', value: savedLessons.length, color: 'text-amber-600 bg-amber-50' },
-          { icon: Flame, label: isTa ? 'கற்றல் தொடர்' : 'Learning Streak', value: history.length > 0 ? '1 day' : '0 days', color: 'text-rose-600 bg-rose-50' },
+          { icon: Bookmark, label: isTa ? 'சேமித்த விளக்கங்கள்' : 'Saved Lessons', value: savedLessons.length, color: 'text-primary-600 bg-primary-50' },
+          { icon: Flame, label: isTa ? 'கற்றல் தொடர்' : 'Learning Streak', value: `${gamification.streakDays} day${gamification.streakDays === 1 ? '' : 's'}`, color: 'text-rose-600 bg-rose-50' },
         ].map((stat) => (
           <div key={stat.label} className="rounded-2xl border border-ink/10 bg-white p-5 shadow-soft">
             <div className={`inline-flex h-10 w-10 items-center justify-center rounded-xl ${stat.color}`}>
@@ -80,6 +83,38 @@ export default function DashboardPage() {
             <p className="text-xs font-semibold text-slate-500">{stat.label}</p>
           </div>
         ))}
+      </div>
+
+      {/* Gamified Badges & Rewards */}
+      <div className="mt-6 rounded-2xl border border-ink/10 bg-white p-6 shadow-soft">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-lg font-bold text-ink">
+            <Award className="h-5 w-5 text-amber-500" />
+            {isTa ? 'பதக்கங்கள் & வெகுமதிகள்' : 'Badges & Achievements'}
+          </h2>
+          <span className="text-xs font-semibold text-slate-500">
+            {gamification.badges.length} / {ALL_BADGES.length} unlocked
+          </span>
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {ALL_BADGES.map((b) => {
+            const unlocked = gamification.badges.includes(b.id);
+            return (
+              <div
+                key={b.id}
+                className={`rounded-xl border p-3.5 text-center transition ${
+                  unlocked
+                    ? 'border-amber-300 bg-amber-50/80 shadow-sm'
+                    : 'border-ink/10 bg-canvas/40 opacity-50 grayscale'
+                }`}
+              >
+                <span className="text-2xl">{b.icon}</span>
+                <p className="mt-1.5 text-xs font-extrabold text-ink">{b.title}</p>
+                <p className="mt-0.5 text-[10px] text-slate-600">{b.desc}</p>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Recent Submissions & Weak Topics */}

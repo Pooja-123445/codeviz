@@ -16,6 +16,15 @@ import {
   Sparkles,
   FileBarChart2,
   AlertCircle,
+  Volume2,
+  VolumeX,
+  Table2,
+  ListOrdered,
+  Award,
+  Printer,
+  BookOpen,
+  Cpu,
+  Compass,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useApp } from '../context/AppContext';
@@ -24,11 +33,13 @@ import {
   executeJavaSubmission,
   requestTeacherExplanations,
 } from '../services/api';
+import { isSpeechSupported, speakText, stopSpeaking } from '../utils/speech';
 import ProfViz from '../classroom/ProfViz';
 import ExecutionVisualizer from '../visualizations/ExecutionVisualizer';
 
 export default function ClassroomPage() {
   const {
+    user,
     analysisResult,
     setAnalysisResult,
     explanations,
@@ -41,6 +52,8 @@ export default function ClassroomPage() {
     history,
     markLessonCompleted,
     health,
+    gamification,
+    awardXp,
   } = useApp();
 
   const [stepIndex, setStepIndex] = useState(0);
@@ -52,6 +65,14 @@ export default function ClassroomPage() {
   const [autoBootError, setAutoBootError] = useState('');
   const [booting, setBooting] = useState(false);
 
+  // Voice & Interactive Tabs state
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [bottomTab, setBottomTab] = useState('scroll'); // 'scroll' | 'dryrun'
+  const [scrollSyncEnabled, setScrollSyncEnabled] = useState(true);
+  const [selectedLineNote, setSelectedLineNote] = useState(null);
+  const [certOpen, setCertOpen] = useState(false);
+
   // Contextual Doubt Assistant state
   const [doubtOpen, setDoubtOpen] = useState(false);
   const [doubtInput, setDoubtInput] = useState('');
@@ -61,9 +82,12 @@ export default function ClassroomPage() {
   const [teacherEmotionOverride, setTeacherEmotionOverride] = useState(null);
 
   const bootTriedRef = useRef(false);
+  const scrollContainerRef = useRef(null);
+  const stepCardRefs = useRef([]);
+  const ignoreObserverRef = useRef(false);
   const isTa = language === 'ta';
 
-  // Auto-run current draft code via real execution-service if student navigates straight to /classroom
+  // Auto-run current draft code if student navigates straight to /classroom
   useEffect(() => {
     if (analysisResult?.steps?.length > 0 || bootTriedRef.current) return;
     bootTriedRef.current = true;
@@ -91,7 +115,7 @@ export default function ClassroomPage() {
       } catch (err) {
         setAutoBootError(
           err.message ||
-            'Could not reach Execution Service (http://localhost:8002). Start the Python execution & AI services.'
+            'Could not reach Execution Service. Please check that the execution server is online.'
         );
       } finally {
         setBooting(false);
@@ -107,7 +131,7 @@ export default function ClassroomPage() {
   // Auto-play timer
   useEffect(() => {
     if (!isPlaying || totalSteps === 0) return;
-    const intervalMs = Math.max(350, Math.round(1400 / speed));
+    const intervalMs = Math.max(450, Math.round((voiceEnabled ? 3400 : 1500) / speed));
     const id = setInterval(() => {
       setStepIndex((prev) => {
         if (prev >= totalSteps - 1) {
@@ -118,17 +142,69 @@ export default function ClassroomPage() {
       });
     }, intervalMs);
     return () => clearInterval(id);
-  }, [isPlaying, speed, totalSteps]);
+  }, [isPlaying, speed, totalSteps, voiceEnabled]);
 
-  // Clear emotion override when stepping
   useEffect(() => {
     setTeacherEmotionOverride(null);
+    setSelectedLineNote(null);
   }, [stepIndex]);
+
+  // Stop speech on unmount
+  useEffect(() => () => stopSpeaking(), []);
 
   const activeExplanationObj = explanations.find((e) => e.step === currentStep?.step);
   const localizedExp = activeExplanationObj
     ? activeExplanationObj[language] || activeExplanationObj.en
     : null;
+
+  const spokenText =
+    localizedExp?.explanation ||
+    (currentStep
+      ? `Step ${currentStep.step} on line ${currentStep.line}: ${currentStep.expression}`
+      : '');
+
+  // Speak automatically when voiceEnabled is ON and step or language changes
+  useEffect(() => {
+    if (!voiceEnabled || !spokenText) return;
+    speakText(spokenText, language, {
+      rate: Math.min(1.25, Math.max(0.85, speed)),
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false),
+    });
+  }, [voiceEnabled, stepIndex, language, spokenText, speed]);
+
+  // Scroll-to-Explain IntersectionObserver inside the Step Story Timeline
+  useEffect(() => {
+    if (bottomTab !== 'scroll' || !scrollSyncEnabled || isPlaying || totalSteps === 0) return;
+    const root = scrollContainerRef.current;
+    if (!root) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (ignoreObserverRef.current) return;
+        let best = null;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            if (!best || entry.intersectionRatio > best.intersectionRatio) {
+              best = entry;
+            }
+          }
+        }
+        if (best) {
+          const idx = Number(best.target.getAttribute('data-step-idx'));
+          if (!Number.isNaN(idx) && idx !== stepIndex) {
+            setStepIndex(idx);
+          }
+        }
+      },
+      { root, threshold: [0.55, 0.8] }
+    );
+
+    stepCardRefs.current.forEach((el) => {
+      if (el) observer.observe(el);
+    });
+    return () => observer.disconnect();
+  }, [bottomTab, scrollSyncEnabled, isPlaying, totalSteps, stepIndex]);
 
   const teacherEmotion =
     teacherEmotionOverride || localizedExp?.emotion || currentStep?.teacherEmotion || 'explaining';
@@ -136,6 +212,44 @@ export default function ClassroomPage() {
   const currentLessonKey = analysisResult?.questionText || draftQuestion || 'Java Lesson';
   const isSaved = savedLessons.some((l) => l.title === currentLessonKey);
   const aiModeLabel = health.ai?.activeMode || 'TRACE_RULE_ENGINE';
+
+  function jumpToStep(idx) {
+    setIsPlaying(false);
+    setStepIndex(idx);
+    const el = stepCardRefs.current[idx];
+    if (el && bottomTab === 'scroll') {
+      ignoreObserverRef.current = true;
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      setTimeout(() => {
+        ignoreObserverRef.current = false;
+      }, 450);
+    }
+  }
+
+  function handleClickCodeLine(lineNum, lineText) {
+    setIsPlaying(false);
+    // Find matching steps on this line; if already on one, cycle to the next occurrence on this line
+    const matchingIndices = steps
+      .map((s, idx) => (s.line === lineNum ? idx : -1))
+      .filter((idx) => idx !== -1);
+
+    if (matchingIndices.length > 0) {
+      const currentPos = matchingIndices.indexOf(stepIndex);
+      const nextIdx =
+        currentPos >= 0
+          ? matchingIndices[(currentPos + 1) % matchingIndices.length]
+          : matchingIndices[0];
+      jumpToStep(nextIdx);
+    } else {
+      setSelectedLineNote({
+        line: lineNum,
+        text: lineText.trim(),
+        note: isTa
+          ? `வரி ${lineNum} (\`${lineText.trim()}\`) ஒரு அமைப்பு வரி (declaration/brace). இந்த வரியைப் பற்றி Prof. Viz-இடம் Ask அழுத்தி கேட்கலாம்!`
+          : `Line ${lineNum} (\`${lineText.trim()}\`) is a structural/declaration line. Click "Ask" on this line if you want Prof. Viz to explain its role!`,
+      });
+    }
+  }
 
   function openDoubtForLine(lineNum = null, lineText = null) {
     setIsPlaying(false);
@@ -178,14 +292,18 @@ export default function ClassroomPage() {
       });
 
       setDoubtMessages((prev) => [...prev, { role: 'teacher', data: resp }]);
+      awardXp(10, 'curious-mind');
       if (resp.suggestedEmotion) setTeacherEmotionOverride(resp.suggestedEmotion);
+      if (voiceEnabled && resp.answer) {
+        speakText(resp.answer, language, {
+          onStart: () => setIsSpeaking(true),
+          onEnd: () => setIsSpeaking(false),
+        });
+      }
     } catch (err) {
       setDoubtMessages((prev) => [
         ...prev,
-        {
-          role: 'error',
-          text: `Could not reach AI Teacher service (:8001). ${err.message}`,
-        },
+        { role: 'error', text: `Could not reach AI Teacher service. ${err.message}` },
       ]);
       setTeacherEmotionOverride('confused');
     } finally {
@@ -193,13 +311,29 @@ export default function ClassroomPage() {
     }
   }
 
+  function handleSpeakNow() {
+    if (isSpeaking) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      return;
+    }
+    speakText(spokenText, language, {
+      rate: Math.min(1.25, Math.max(0.85, speed)),
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false),
+    });
+  }
+
   function handleReplayStep() {
     setReplayPulse((p) => p + 1);
+    if (voiceEnabled) handleSpeakNow();
   }
 
   function handleCompleteLesson() {
     if (history[0]) markLessonCompleted(history[0].id);
+    awardXp(50, 'story-master');
     setTeacherEmotionOverride('celebrating');
+    setCertOpen(true);
   }
 
   if (booting) {
@@ -220,7 +354,7 @@ export default function ClassroomPage() {
         <AlertCircle className="mx-auto h-10 w-10 text-amber-500" />
         <h2 className="mt-4 text-2xl font-extrabold text-ink">No Execution Trace Loaded</h2>
         <p className="mt-2 text-sm text-slate-600">
-          {autoBootError || 'Submit a valid Java program in the Code Studio to watch it animate step by step.'}
+          {autoBootError || 'Submit or upload a valid Java program in the Code Studio to watch it animate step by step.'}
         </p>
         <Link
           to="/studio"
@@ -237,16 +371,44 @@ export default function ClassroomPage() {
       {/* Top Classroom Header Bar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-ink/10 bg-white px-4 py-3 shadow-soft">
         <div className="min-w-0">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-primary-600">
-            {isTa ? 'அனிமேட்டட் வகுப்பறை' : 'Animated Classroom'} ·{' '}
-            <span className="font-mono text-emerald-700">{analysisResult?.traceSource || 'TRACE'}</span>
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-primary-600">
+              {isTa ? 'அனிமேட்டட் வகுப்பறை' : 'Animated Classroom'}
+            </span>
+            <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+              {analysisResult?.traceSource || 'TRACE'}
+            </span>
+            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-900">
+              ⚡ {gamification.xp} XP · 🔥 {gamification.streakDays}d streak
+            </span>
+          </div>
           <h1 className="truncate text-lg font-extrabold text-ink">
             {analysisResult?.questionText || draftQuestion || 'Java Execution Lesson'}
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isSpeechSupported() && (
+            <button
+              type="button"
+              onClick={() => {
+                if (voiceEnabled) {
+                  stopSpeaking();
+                  setIsSpeaking(false);
+                }
+                setVoiceEnabled((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                voiceEnabled
+                  ? 'border-indigo-400 bg-indigo-50 text-indigo-800'
+                  : 'border-ink/15 bg-white text-slate-700 hover:border-indigo-400'
+              }`}
+              title="Toggle Prof. Viz Voice (English / Tamil)"
+            >
+              {voiceEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              {voiceEnabled ? (isTa ? 'குரல் ON' : 'Voice ON') : isTa ? 'குரல் OFF' : 'Voice OFF'}
+            </button>
+          )}
           <Link
             to="/report"
             className="inline-flex items-center gap-1.5 rounded-xl border border-ink/15 bg-canvas px-3 py-2 text-xs font-bold text-ink hover:border-primary-400"
@@ -269,15 +431,15 @@ export default function ClassroomPage() {
             }`}
           >
             <Bookmark className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`} />
-            {isSaved ? 'Saved' : 'Save Lesson'}
+            {isSaved ? 'Saved' : 'Save'}
           </button>
           <button
             type="button"
             onClick={handleCompleteLesson}
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
           >
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {isTa ? 'பாடம் முடிந்தது' : 'Complete'}
+            <Award className="h-3.5 w-3.5" />
+            {isTa ? 'முடி & சான்றிதழ்' : 'Complete (+50 XP)'}
           </button>
         </div>
       </div>
@@ -293,23 +455,25 @@ export default function ClassroomPage() {
 
       {/* Main Split Classroom Board */}
       <div className="grid gap-5 xl:grid-cols-12">
-        {/* LEFT: Interactive Java Code with Line-Level Ask Teacher */}
+        {/* LEFT: Interactive Java Code (Click ANY line to focus & explain!) */}
         <div className="flex flex-col overflow-hidden rounded-3xl border border-ink/10 bg-[#0F172A] text-slate-100 shadow-board xl:col-span-5">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
             <span className="font-mono text-xs font-bold text-amber-300">Main.java</span>
-            <span className="text-[11px] text-slate-400">
-              {isTa ? 'எந்த வரியிலும் Ask Teacher அழுத்தவும்' : 'Click any line’s Ask button for doubts'}
+            <span className="text-[11px] text-slate-300">
+              {isTa ? 'எந்த வரியையும் கிளிக் செய்யுங்கள்' : 'Click any line to inspect & visualize'}
             </span>
           </div>
 
-          <div className="flex-1 overflow-auto p-3 font-mono text-[13px] leading-6">
+          <div className="max-h-[420px] flex-1 overflow-auto p-3 font-mono text-[13px] leading-6">
             {sourceLines.map((lineText, idx) => {
               const lineNum = idx + 1;
               const isCurrent = currentStep.line === lineNum;
+              const hasSteps = steps.some((s) => s.line === lineNum);
               return (
                 <div
                   key={lineNum}
-                  className={`group flex items-center gap-2 rounded-lg px-2 py-0.5 transition ${
+                  onClick={() => lineText.trim() && handleClickCodeLine(lineNum, lineText)}
+                  className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-0.5 transition ${
                     isCurrent
                       ? 'bg-amber-400/20 ring-1 ring-amber-400/70'
                       : 'hover:bg-white/5'
@@ -328,11 +492,16 @@ export default function ClassroomPage() {
                   {lineText.trim() && (
                     <button
                       type="button"
-                      onClick={() => openDoubtForLine(lineNum, lineText)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openDoubtForLine(lineNum, lineText);
+                      }}
                       className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
                         isCurrent
                           ? 'bg-amber-400 text-slate-900 opacity-100'
-                          : 'bg-primary-600/80 text-white opacity-0 group-hover:opacity-100'
+                          : hasSteps
+                          ? 'bg-primary-600/80 text-white opacity-0 group-hover:opacity-100'
+                          : 'bg-slate-700 text-slate-200 opacity-0 group-hover:opacity-100'
                       }`}
                       title={`Ask Prof. Viz about line ${lineNum}`}
                     >
@@ -343,6 +512,12 @@ export default function ClassroomPage() {
               );
             })}
           </div>
+
+          {selectedLineNote && (
+            <div className="border-t border-amber-400/30 bg-amber-500/15 px-4 py-2 text-xs text-amber-100">
+              {selectedLineNote.note}
+            </div>
+          )}
 
           {/* Step Scrubber */}
           <div className="border-t border-white/10 bg-slate-950/60 px-4 py-3">
@@ -357,23 +532,19 @@ export default function ClassroomPage() {
               min={0}
               max={Math.max(0, totalSteps - 1)}
               value={stepIndex}
-              onChange={(e) => {
-                setIsPlaying(false);
-                setStepIndex(Number(e.target.value));
-              }}
+              onChange={(e) => jumpToStep(Number(e.target.value))}
               className="w-full accent-amber-400"
               aria-label="Execution step timeline"
             />
           </div>
         </div>
 
-        {/* RIGHT: Large Chalkboard Visualization + Single Cartoon Teacher */}
+        {/* RIGHT: Golden Box Visualization + Speaking Prof. Viz + Theory/Practical */}
         <div className="flex flex-col gap-4 xl:col-span-7">
           <div className="chalkboard-grid rounded-3xl border-[6px] border-amber-900/55 p-5 text-white shadow-board sm:p-6">
-            {/* Board Top Row: Visualization Canvas */}
             <motion.div
               key={`${stepIndex}-${replayPulse}`}
-              initial={{ opacity: 0.85 }}
+              initial={{ opacity: 0.88 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.25 }}
             >
@@ -384,33 +555,65 @@ export default function ClassroomPage() {
               />
             </motion.div>
 
-            {/* Prof. Viz Explanation Row (ONE cartoon teacher beside the board) */}
+            {/* Prof. Viz Explanation Row (ONE speaking cartoon teacher) */}
             {showExplanation && (
-              <div className="mt-5 grid items-center gap-4 rounded-2xl border border-white/10 bg-white/10 p-4 sm:grid-cols-[130px_1fr]">
-                <div className="flex justify-center">
-                  <ProfViz emotion={teacherEmotion} size={118} language={language} showBadge={true} />
+              <div className="mt-5 grid items-start gap-4 rounded-2xl border border-white/10 bg-white/10 p-4 sm:grid-cols-[135px_1fr]">
+                <div className="flex flex-col items-center">
+                  <ProfViz
+                    emotion={teacherEmotion}
+                    size={118}
+                    language={language}
+                    showBadge={true}
+                    isSpeaking={isSpeaking}
+                  />
+                  {isSpeechSupported() && (
+                    <button
+                      type="button"
+                      onClick={handleSpeakNow}
+                      className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-400 px-3 py-1 text-[11px] font-extrabold text-amber-950 shadow hover:bg-amber-300"
+                    >
+                      <Volume2 className="h-3 w-3" />
+                      {isSpeaking ? (isTa ? 'நிறுத்து' : 'Stop') : isTa ? 'பேசு' : 'Speak'}
+                    </button>
+                  )}
                 </div>
-                <div className="relative rounded-2xl bg-white p-4 text-ink shadow-md">
+
+                <div className="rounded-2xl bg-white p-4 text-ink shadow-md">
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-primary-600">
                       {isTa ? 'Prof. Viz விளக்கம்' : 'Prof. Viz Explains'}
                     </span>
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">
-                      {aiModeLabel === 'TRACE_RULE_ENGINE'
-                        ? 'Trace-grounded (No LLM key)'
-                        : aiModeLabel}
+                      {aiModeLabel === 'TRACE_RULE_ENGINE' ? 'Trace-grounded' : aiModeLabel}
                     </span>
                   </div>
-                  <p className="text-sm font-medium leading-relaxed text-ink">
-                    {localizedExp?.explanation ||
-                      `Step ${currentStep.step} (Line ${currentStep.line}): ${currentStep.expression}` +
-                        (currentStep.evaluatedResult ? ` → ${currentStep.evaluatedResult}` : '')}
-                  </p>
-                  {localizedExp?.tip && (
-                    <p className="mt-2 rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900">
-                      💡 {localizedExp.tip}
-                    </p>
+
+                  <p className="text-sm font-semibold leading-relaxed text-ink">{spokenText}</p>
+
+                  {/* Theory + Practical + Why It Matters Grid */}
+                  {localizedExp && (
+                    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                      <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-2.5 text-[11px]">
+                        <p className="inline-flex items-center gap-1 font-extrabold text-indigo-800">
+                          <BookOpen className="h-3 w-3" /> {isTa ? 'கோட்பாடு (Theory)' : 'Theory'}
+                        </p>
+                        <p className="mt-1 text-slate-700">{localizedExp.theory}</p>
+                      </div>
+                      <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-2.5 text-[11px]">
+                        <p className="inline-flex items-center gap-1 font-extrabold text-emerald-800">
+                          <Cpu className="h-3 w-3" /> {isTa ? 'நடைமுறை (Practical)' : 'Practical'}
+                        </p>
+                        <p className="mt-1 font-mono text-[10px] text-slate-700">{localizedExp.practical}</p>
+                      </div>
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-2.5 text-[11px]">
+                        <p className="inline-flex items-center gap-1 font-extrabold text-amber-900">
+                          <Compass className="h-3 w-3" /> {isTa ? 'பயன் (Use)' : 'Why This Matters'}
+                        </p>
+                        <p className="mt-1 text-slate-700">{localizedExp.purpose}</p>
+                      </div>
+                    </div>
                   )}
+
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -439,10 +642,7 @@ export default function ClassroomPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setStepIndex(0);
-                }}
+                onClick={() => jumpToStep(0)}
                 className="rounded-xl border border-ink/15 bg-canvas p-2.5 text-ink hover:border-primary-400"
                 title="Restart"
               >
@@ -450,10 +650,7 @@ export default function ClassroomPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setStepIndex((i) => Math.max(0, i - 1));
-                }}
+                onClick={() => jumpToStep(Math.max(0, stepIndex - 1))}
                 disabled={stepIndex === 0}
                 className="inline-flex items-center gap-1 rounded-xl border border-ink/15 bg-white px-3 py-2 text-xs font-bold text-ink disabled:opacity-40"
               >
@@ -472,10 +669,7 @@ export default function ClassroomPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setStepIndex((i) => Math.min(totalSteps - 1, i + 1));
-                }}
+                onClick={() => jumpToStep(Math.min(totalSteps - 1, stepIndex + 1))}
                 disabled={stepIndex >= totalSteps - 1}
                 className="inline-flex items-center gap-1 rounded-xl border border-ink/15 bg-white px-3 py-2 text-xs font-bold text-ink disabled:opacity-40"
               >
@@ -521,6 +715,144 @@ export default function ClassroomPage() {
         </div>
       </div>
 
+      {/* BOTTOM SECTION: Scroll-to-Explain Timeline & Interactive Dry Run Table */}
+      <div className="mt-6 rounded-3xl border border-ink/10 bg-white p-5 shadow-soft">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-ink/10 pb-3">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setBottomTab('scroll')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                bottomTab === 'scroll'
+                  ? 'bg-primary-600 text-white shadow'
+                  : 'bg-canvas text-slate-600 hover:text-ink'
+              }`}
+            >
+              <ListOrdered className="h-4 w-4" />
+              {isTa ? 'Scroll-to-Explain கதை வரிசை' : 'Scroll-to-Explain Step Story'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBottomTab('dryrun')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                bottomTab === 'dryrun'
+                  ? 'bg-primary-600 text-white shadow'
+                  : 'bg-canvas text-slate-600 hover:text-ink'
+              }`}
+            >
+              <Table2 className="h-4 w-4" />
+              {isTa ? 'Dry Run அட்டவணை' : 'Live Dry Run Table'}
+            </button>
+          </div>
+
+          {bottomTab === 'scroll' && (
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-600">
+              <input
+                type="checkbox"
+                checked={scrollSyncEnabled}
+                onChange={(e) => setScrollSyncEnabled(e.target.checked)}
+                className="accent-primary-600"
+              />
+              {isTa ? 'Scroll செய்யும்போது தானாக காட்டு' : 'Auto-sync Golden Box as you scroll'}
+            </label>
+          )}
+        </div>
+
+        {bottomTab === 'scroll' ? (
+          <div
+            ref={scrollContainerRef}
+            className="max-h-[340px] space-y-3 overflow-y-auto pr-2"
+          >
+            {steps.map((st, idx) => {
+              const expObj = explanations.find((e) => e.step === st.step);
+              const loc = expObj ? expObj[language] || expObj.en : null;
+              const isActive = idx === stepIndex;
+              return (
+                <div
+                  key={st.step}
+                  ref={(el) => {
+                    stepCardRefs.current[idx] = el;
+                  }}
+                  data-step-idx={idx}
+                  onClick={() => jumpToStep(idx)}
+                  className={`cursor-pointer rounded-2xl border p-4 transition ${
+                    isActive
+                      ? 'border-amber-400 bg-amber-50/70 shadow-sm ring-1 ring-amber-300'
+                      : 'border-ink/10 bg-canvas/40 hover:border-primary-300 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${
+                          isActive ? 'bg-amber-400 text-amber-950' : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        Step {st.step} · Line {st.line}
+                      </span>
+                      <code className="font-mono text-xs font-bold text-ink">{st.expression}</code>
+                    </div>
+                    {st.evaluatedResult && (
+                      <span className="rounded-lg bg-white px-2.5 py-0.5 font-mono text-[11px] font-bold text-primary-700 border border-ink/10">
+                        {st.evaluatedResult}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-2 text-xs font-medium leading-relaxed text-slate-700">
+                    {loc?.explanation || `${st.event}: ${st.expression}`}
+                  </p>
+                  {loc?.purpose && (
+                    <p className="mt-1 text-[11px] font-semibold text-amber-900">
+                      🎯 {loc.purpose}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="max-h-[360px] overflow-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 bg-canvas text-[11px] font-extrabold uppercase text-slate-600">
+                <tr>
+                  <th className="border-b border-ink/10 px-3 py-2.5">Step</th>
+                  <th className="border-b border-ink/10 px-3 py-2.5">Line</th>
+                  <th className="border-b border-ink/10 px-3 py-2.5">Statement / Event</th>
+                  <th className="border-b border-ink/10 px-3 py-2.5">Memory Variables</th>
+                  <th className="border-b border-ink/10 px-3 py-2.5">Result</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ink/5">
+                {steps.map((st, idx) => {
+                  const isActive = idx === stepIndex;
+                  return (
+                    <tr
+                      key={st.step}
+                      onClick={() => jumpToStep(idx)}
+                      className={`cursor-pointer transition ${
+                        isActive ? 'bg-amber-100/70 font-semibold' : 'hover:bg-canvas/70'
+                      }`}
+                    >
+                      <td className="px-3 py-2 font-mono font-bold text-primary-700">#{st.step}</td>
+                      <td className="px-3 py-2 font-mono text-slate-600">L{st.line}</td>
+                      <td className="px-3 py-2 font-mono text-ink">{st.expression}</td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-slate-700">
+                        {Object.entries(st.variables || {})
+                          .map(([k, v]) => `${k}=${Array.isArray(v) ? `[${v.join(',')}]` : v}`)
+                          .join(', ') || '—'}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-emerald-700">
+                        {st.evaluatedResult || '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Contextual Doubt Slide-Over Drawer */}
       <AnimatePresence>
         {doubtOpen && (
@@ -548,7 +880,6 @@ export default function ClassroomPage() {
                 </button>
               </div>
 
-              {/* Pinned exact code line & verified memory */}
               <div className="border-b border-ink/10 bg-slate-50 px-5 py-3 text-xs">
                 <p className="font-bold text-slate-500">Selected Line:</p>
                 <code className="mt-0.5 block rounded bg-slate-900 px-2.5 py-1.5 font-mono text-amber-300">
@@ -559,13 +890,9 @@ export default function ClassroomPage() {
                 </p>
               </div>
 
-              {/* Quick beginner doubt suggestions */}
               <div className="flex flex-wrap gap-1.5 border-b border-ink/5 px-5 py-2.5">
                 {(isTa
-                  ? [
-                      'இந்த வரி ஏன் தேவை?',
-                      'எல்லா எண்களும் negative ஆனால் என்ன ஆகும்?',
-                    ]
+                  ? ['இந்த வரி ஏன் தேவை?', 'எல்லா எண்களும் negative ஆனால் என்ன ஆகும்?']
                   : [
                       'Why is this line needed?',
                       'Why are we assigning arr[i] to max?',
@@ -583,7 +910,6 @@ export default function ClassroomPage() {
                 ))}
               </div>
 
-              {/* Messages */}
               <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
                 {doubtMessages.length === 0 && (
                   <p className="text-center text-xs text-slate-400">
@@ -661,6 +987,64 @@ export default function ClassroomPage() {
                 </button>
               </form>
             </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Printable Achievement Certificate Modal */}
+      <AnimatePresence>
+        {certOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="w-full max-w-xl rounded-3xl border-4 border-amber-400 bg-gradient-to-br from-amber-50 via-white to-indigo-50 p-8 text-center shadow-2xl"
+            >
+              <div className="flex justify-end print:hidden">
+                <button
+                  type="button"
+                  onClick={() => setCertOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:text-ink"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <ProfViz emotion="celebrating" size={105} language={language} showBadge={false} />
+              <p className="mt-2 text-xs font-extrabold uppercase tracking-[0.2em] text-amber-700">
+                CodeViz Certificate of Achievement
+              </p>
+              <h2 className="mt-2 text-3xl font-extrabold text-ink">
+                {user?.fullName || 'CodeViz Explorer'}
+              </h2>
+              <p className="mt-2 text-sm text-slate-600">
+                Successfully completed the visual execution &amp; dry-run lesson for:
+              </p>
+              <p className="mt-2 rounded-xl bg-amber-100/80 px-4 py-2 font-bold text-amber-950">
+                {currentLessonKey}
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-4 text-xs font-bold text-slate-600">
+                <span>⚡ {gamification.xp} Total XP</span>
+                <span>•</span>
+                <span>📅 {new Date().toLocaleDateString()}</span>
+              </div>
+              <div className="mt-6 flex justify-center gap-3 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-primary-700"
+                >
+                  <Printer className="h-4 w-4" /> Print / Save PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCertOpen(false)}
+                  className="rounded-xl border border-ink/15 bg-white px-5 py-2.5 text-xs font-bold text-ink"
+                >
+                  Continue Learning
+                </button>
+              </div>
+            </motion.div>
           </div>
         )}
       </AnimatePresence>

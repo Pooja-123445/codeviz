@@ -22,6 +22,8 @@ export default function ProcessingPage() {
     setExplanations,
     addHistoryEntry,
     refreshHealth,
+    awardXp,
+    setActiveLineFocus,
   } = useApp();
   const navigate = useNavigate();
 
@@ -98,6 +100,11 @@ export default function ProcessingPage() {
       });
 
       refreshHealth();
+      if (execData.compilationSuccess) {
+        awardXp(15, 'first-trace');
+      } else {
+        awardXp(5, 'bug-hunter');
+      }
       setDone(true);
     } catch (err) {
       setStageState((s) => ({
@@ -191,6 +198,37 @@ export default function ProcessingPage() {
                 Back to Studio
               </button>
             </div>
+          </div>
+        )}
+
+        {done && execSummary && !execSummary.compilationSuccess && (
+          <div className="mt-5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900">
+            <p className="font-extrabold text-rose-800">
+              Compilation Error Found — Fix This First Before Visualizing!
+            </p>
+            {(execSummary.issues || []).slice(0, 3).map((iss, idx) => (
+              <div key={idx} className="mt-2 rounded-xl bg-white p-3 border border-rose-200/80">
+                <p className="font-mono font-bold text-rose-700">
+                  Line {iss.line}: {iss.message}
+                </p>
+                {iss.suggestion && (
+                  <p className="mt-1 text-slate-700">
+                    <strong>Hint:</strong> {iss.suggestion}
+                  </p>
+                )}
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                const firstLine = execSummary.issues?.[0]?.line || 1;
+                setActiveLineFocus(firstLine);
+                navigate('/studio');
+              }}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700"
+            >
+              Fix Error on Line {execSummary.issues?.[0]?.line || 1} in Studio
+            </button>
           </div>
         )}
 

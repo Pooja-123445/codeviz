@@ -58,17 +58,33 @@ class ExecuteRequest(BaseModel):
     preferJdk: bool = True
 
 
+def _friendly_compiler_hint(msg: str) -> str:
+    low = msg.lower()
+    if "';' expected" in low:
+        return "Every Java statement must end with a semicolon (;). Check the end of this line or the line right above it."
+    if "cannot find symbol" in low:
+        return "Java doesn't recognize this variable or method name. Check spelling, capitalization (Java is case-sensitive!), or declare the variable first."
+    if "reached end of file while parsing" in low:
+        return "You are likely missing a closing curly brace '}' for a class, method, or loop."
+    if "incompatible types" in low:
+        return "The value you are assigning doesn't match the variable's declared type (for example, putting text into an int)."
+    if "')' expected" in low or "'(' expected" in low:
+        return "Check your parentheses () in this if/for/method call — one may be missing or mismatched."
+    return "Inspect this line carefully for typos, missing semicolons, or mismatched brackets."
+
+
 def _parse_javac_errors(stderr: str) -> List[Dict[str, Any]]:
     issues = []
     for line in stderr.splitlines():
         m = re.search(r"\w+\.java:(\d+):\s*error:\s*(.+)", line)
         if m:
+            msg = m.group(2).strip()
             issues.append({
                 "category": "CONFIRMED_COMPILER_ERROR",
                 "severity": "error",
                 "line": int(m.group(1)),
-                "message": m.group(2).strip(),
-                "suggestion": "Fix the syntax or type error reported by javac on this line.",
+                "message": msg,
+                "suggestion": _friendly_compiler_hint(msg),
             })
     if not issues and stderr.strip():
         issues.append({

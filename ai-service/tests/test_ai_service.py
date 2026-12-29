@@ -41,6 +41,10 @@ def test_explain_bilingual_english_and_tamil():
     data = r.json()
     assert len(data["explanations"]) == 2
     assert "array" in data["explanations"][0]["en"]["explanation"].lower()
+    assert data["explanations"][0]["en"]["theory"]
+    assert data["explanations"][0]["en"]["practical"]
+    assert data["explanations"][0]["en"]["purpose"]
+    assert data["explanations"][0]["ta"]["theory"]
     # Tamil response must preserve Tamil script
     assert "வரி" in data["explanations"][0]["ta"]["explanation"]
     assert data["explanations"][1]["active"]["emotion"] == "happy"

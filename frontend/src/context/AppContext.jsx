@@ -9,7 +9,23 @@ const STORAGE_KEYS = {
   LANG: 'codeviz_lang',
   HISTORY: 'codeviz_history',
   SAVED: 'codeviz_saved',
+  GAMIFICATION: 'codeviz_gamification',
 };
+
+const DEFAULT_GAMIFICATION = {
+  xp: 0,
+  streakDays: 1,
+  lastActiveDate: null,
+  badges: [],
+};
+
+export const ALL_BADGES = [
+  { id: 'first-trace', title: 'First Trace', desc: 'Ran your first visual Java execution', icon: '⚡' },
+  { id: 'bug-hunter', title: 'Bug Hunter', desc: 'Caught a compiler or runtime bug with hints', icon: '🛡️' },
+  { id: 'story-master', title: 'Golden Story Master', desc: 'Completed a full animated lesson', icon: '👑' },
+  { id: 'bilingual-star', title: 'Bilingual Learner', desc: 'Learned in both English & Tamil', icon: '🌐' },
+  { id: 'curious-mind', title: 'Curious Mind', desc: 'Asked Prof. Viz a contextual doubt', icon: '💡' },
+];
 
 function readJson(key, fallback) {
   try {
@@ -36,6 +52,9 @@ export function AppProvider({ children }) {
 
   const [history, setHistory] = useState(() => readJson(STORAGE_KEYS.HISTORY, []));
   const [savedLessons, setSavedLessons] = useState(() => readJson(STORAGE_KEYS.SAVED, []));
+  const [gamification, setGamification] = useState(() =>
+    readJson(STORAGE_KEYS.GAMIFICATION, DEFAULT_GAMIFICATION)
+  );
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.LANG, language);
@@ -53,6 +72,30 @@ export function AppProvider({ children }) {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.SAVED, JSON.stringify(savedLessons));
   }, [savedLessons]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.GAMIFICATION, JSON.stringify(gamification));
+  }, [gamification]);
+
+  const awardXp = useCallback((amount, badgeId = null) => {
+    const today = new Date().toISOString().slice(0, 10);
+    setGamification((prev) => {
+      const nextBadges =
+        badgeId && !prev.badges.includes(badgeId) ? [...prev.badges, badgeId] : prev.badges;
+      let nextStreak = prev.streakDays || 1;
+      if (prev.lastActiveDate && prev.lastActiveDate !== today) {
+        const diff =
+          (new Date(today).getTime() - new Date(prev.lastActiveDate).getTime()) / 86400000;
+        nextStreak = diff === 1 ? nextStreak + 1 : 1;
+      }
+      return {
+        xp: (prev.xp || 0) + amount,
+        streakDays: nextStreak,
+        lastActiveDate: today,
+        badges: nextBadges,
+      };
+    });
+  }, []);
 
   const refreshHealth = useCallback(async () => {
     const status = await checkServiceHealth();
@@ -84,7 +127,13 @@ export function AppProvider({ children }) {
     setUser,
     language,
     setLanguage,
-    toggleLanguage: () => setLanguage((l) => (l === 'en' ? 'ta' : 'en')),
+    toggleLanguage: () => {
+      setLanguage((l) => {
+        const next = l === 'en' ? 'ta' : 'en';
+        if (next === 'ta') awardXp(10, 'bilingual-star');
+        return next;
+      });
+    },
     health,
     refreshHealth,
     draftQuestion,
@@ -104,6 +153,8 @@ export function AppProvider({ children }) {
     savedLessons,
     toggleSaveLesson,
     markLessonCompleted,
+    gamification,
+    awardXp,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

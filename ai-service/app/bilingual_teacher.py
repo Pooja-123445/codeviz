@@ -18,7 +18,108 @@ def _fmt_vars(variables: Dict[str, Any]) -> str:
     return ", ".join(f"{k} = {v}" for k, v in variables.items())
 
 
+def _enrich_step_pedagogy(
+    base: Dict[str, str],
+    step: Dict[str, Any],
+    language: str,
+) -> Dict[str, str]:
+    """Attach Theory, Practical, and Purpose ('use of this step') without duplicating per-event code."""
+    event = step.get("event", "")
+    expr = step.get("expression", "")
+    result = step.get("evaluatedResult") or ""
+    line = step.get("line", 1)
+    variables = step.get("variables") or {}
+    target = step.get("targetName") or ""
+    ptr_idx = step.get("pointerIndex")
+    cond_res = step.get("conditionResult")
+    vars_str = _fmt_vars(variables)
+
+    if language == "ta":
+        theory_map = {
+            "ARRAY_INITIALIZED": "Array என்பது ஒரே வகை எண்களை தொடர்ச்சியான index-களில் (0, 1, 2...) சேமிக்கும் அமைப்பு.",
+            "VARIABLE_INITIALIZED": "Variable declaration என்பது memory-இல் ஒரு பெயரிட்ட பெட்டியை உருவாக்கி ஆரம்ப மதிப்பை வைப்பதாகும்.",
+            "VARIABLE_UPDATED": "Assignment (=) என்பது பெட்டியில் இருந்த பழைய மதிப்பை நீக்கி புதிய மதிப்பைச் சேமிக்கும் செயல்.",
+            "ARRAY_UPDATED": "Array element update என்பது குறிப்பிட்ட index பெட்டியில் மட்டும் மதிப்பை மாற்றும்.",
+            "LOOP_ITERATION_START": "Loop traversal ஒவ்வொரு index-ஆக சென்று எல்லா உறுப்புகளையும் சோதிக்க உதவுகிறது.",
+            "LOOP_COMPLETED": "Loop condition FALSE ஆனவுடன் loop பாதுகாப்பாக நிறுத்தப்படும்.",
+            "CONDITION_EVALUATED": "Conditional branching (if) ஒரு நிபந்தனை TRUE-ஆ FALSE-ஆ என சோதித்து பாதையைத் தேர்ந்தெடுக்கிறது.",
+            "STACK_INITIALIZED": "Stack என்பது LIFO (கடைசியில் வைத்தது முதலில் வெளியே) தரவு அமைப்பு.",
+            "STACK_PUSH": "Push செயல் Stack-இன் உச்சியில் புதிய உறுப்பைச் சேர்க்கிறது.",
+            "STACK_POP": "Pop செயல் Stack-இன் உச்சியில் உள்ள உறுப்பை வெளியே எடுக்கிறது.",
+            "QUEUE_INITIALIZED": "Queue என்பது FIFO (முதலில் வந்தது முதலில் செல்லும்) தரவு அமைப்பு.",
+            "QUEUE_ENQUEUE": "Enqueue வரிசையின் பின்புறத்தில் புதிய உறுப்பைச் சேர்க்கிறது.",
+            "QUEUE_DEQUEUE": "Dequeue வரிசையின் முன்புறத்தில் உள்ள உறுப்பை வெளியே எடுக்கிறது.",
+            "OUTPUT_PRINTED": "Standard output (System.out) நிரலின் முடிவை பயனருக்குக் காட்டுகிறது.",
+            "EXCEPTION_RAISED": "Runtime exception என்பது நிரல் ஓடும்போது ஏற்படும் எதிர்பாராத பிழை.",
+        }
+        purpose_map = {
+            "ARRAY_INITIALIZED": "எல்லா உள்ளீட்டு எண்களையும் ஒரே வரிசையில் வைத்து ஒவ்வொன்றாகப் பார்க்க இது பயன்படுகிறது.",
+            "VARIABLE_INITIALIZED": f"நிரல் முழுவதும் '{target}' மதிப்பைக் கண்காணிக்க இந்த ஆரம்பப் பெட்டி தேவை.",
+            "VARIABLE_UPDATED": f"புதிய கணக்கீட்டின் படி '{target}'-ஐ புதுப்பிக்கிறோம் — இதனால் விடை துல்லியமாக இருக்கும்.",
+            "LOOP_ITERATION_START": f"தற்போது index {ptr_idx if ptr_idx is not None else ''}-ஐ சோதிப்பதன் மூலம் எந்த உறுப்பும் விடுபடாமல் பார்க்கிறோம்.",
+            "CONDITION_EVALUATED": "சரியான எண்களை மட்டும் தேர்ந்தெடுத்து மாற்றம் செய்ய இந்த முடிவு வாயில் பயன்படுகிறது.",
+            "OUTPUT_PRINTED": "கணக்கீடு முடிந்த இறுதி விடையை மாணவருக்குக் காட்ட இது பயன்படுகிறது.",
+        }
+        practical = f"வரி {line}: `{expr}` இயங்கியது" + (f" → விடை: {result}" if result else "") + f" | Memory: {vars_str}"
+        return {
+            **base,
+            "theory": theory_map.get(event, "Java நிரல் வரிசைப்படி (top-to-bottom) ஒவ்வொரு வரியாக இயங்குகிறது."),
+            "practical": practical,
+            "purpose": purpose_map.get(event, "இந்தப் படி நிரலின் அடுத்த நிலையை பாதுகாப்பாக உருவாக்க உதவுகிறது."),
+        }
+
+    theory_map_en = {
+        "ARRAY_INITIALIZED": "An array stores multiple values of the same type in contiguous, zero-indexed memory boxes (0, 1, 2...).",
+        "VARIABLE_INITIALIZED": "Variable initialization allocates a named memory box and assigns its starting value.",
+        "VARIABLE_UPDATED": "Reassignment (= or ++) overwrites the previous value inside a memory box with a newly computed one.",
+        "ARRAY_UPDATED": "Indexed array assignment modifies only the box at the specified index in O(1) time.",
+        "LOOP_ITERATION_START": "Iteration repeats a block of code systematically across elements while the loop guard remains TRUE.",
+        "LOOP_COMPLETED": "Loop termination occurs the moment the guard condition evaluates to FALSE, preventing infinite execution.",
+        "CONDITION_EVALUATED": "Conditional branching (if) evaluates a boolean expression to choose between executing or skipping a block.",
+        "STACK_INITIALIZED": "A Stack is a LIFO (Last-In, First-Out) structure where insertions and removals happen at the top.",
+        "STACK_PUSH": "Push places a new item onto the top of the stack in O(1) time.",
+        "STACK_POP": "Pop removes and returns the most recently pushed item from the top of the stack.",
+        "QUEUE_INITIALIZED": "A Queue is a FIFO (First-In, First-Out) structure where items enter at the rear and leave from the front.",
+        "QUEUE_ENQUEUE": "Enqueue appends a new element to the back of the queue.",
+        "QUEUE_DEQUEUE": "Dequeue removes and returns the element waiting at the front of the queue.",
+        "OUTPUT_PRINTED": "System.out sends formatted text from memory to the console output stream.",
+        "EXCEPTION_RAISED": "A runtime exception interrupts normal execution when an illegal operation (like out-of-bounds access) occurs.",
+    }
+    purpose_map_en = {
+        "ARRAY_INITIALIZED": "We need all input values lined up in numbered boxes so our loop can visit each one in order.",
+        "VARIABLE_INITIALIZED": f"Creates '{target}' as a tracker box so we can remember our progress across steps.",
+        "VARIABLE_UPDATED": (
+            f"Updates '{target}' right now so we never lose the latest champion/counter as we move forward."
+            if target else "Advances our tracked state to the next step."
+        ),
+        "LOOP_ITERATION_START": (
+            f"Traversing to box [{ptr_idx}] ensures every single element gets inspected without skipping."
+            if ptr_idx is not None else "Repeats the check cleanly for the next iteration."
+        ),
+        "LOOP_COMPLETED": "Signals that traversal is finished so we can move on to printing or returning the final answer.",
+        "CONDITION_EVALUATED": (
+            "The condition passed (TRUE), so we are allowed to update our answer!"
+            if cond_res is True else
+            "The condition was FALSE, protecting our existing value from being overwritten by a worse one."
+            if cond_res is False else
+            "Checks which branch of the program should run next."
+        ),
+        "OUTPUT_PRINTED": "Reveals the final computed result on screen so the user can verify the program's answer.",
+    }
+    practical = f"Line {line}: `{expr}`" + (f" → {result}" if result else "") + f" | Memory: {vars_str}"
+    return {
+        **base,
+        "theory": theory_map_en.get(event, "Java executes statements sequentially unless a loop, condition, or method redirects control."),
+        "practical": practical,
+        "purpose": purpose_map_en.get(event, "Moves the program one verified step closer to the final solution."),
+    }
+
+
 def explain_step(step: Dict[str, Any], language: str = "en") -> Dict[str, str]:
+    return _enrich_step_pedagogy(_explain_step_core(step, language), step, language)
+
+
+def _explain_step_core(step: Dict[str, Any], language: str = "en") -> Dict[str, str]:
     event = step.get("event", "")
     expr = step.get("expression", "")
     result = step.get("evaluatedResult") or ""

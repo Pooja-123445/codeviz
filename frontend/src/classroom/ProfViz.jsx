@@ -16,7 +16,13 @@ const EMOTION_META = {
   encouraging: { labelEn: 'Encouraging', labelTa: 'ஊக்கமளிக்கிறார்', badge: 'bg-teal-100 text-teal-800' },
 };
 
-export default function ProfViz({ emotion = 'explaining', size = 150, language = 'en', showBadge = true }) {
+export default function ProfViz({
+  emotion = 'explaining',
+  size = 150,
+  language = 'en',
+  showBadge = true,
+  isSpeaking = false,
+}) {
   const safeEmotion = EMOTION_META[emotion] ? emotion : 'explaining';
   const meta = EMOTION_META[safeEmotion];
 
@@ -24,8 +30,23 @@ export default function ProfViz({ emotion = 'explaining', size = 150, language =
   const browLeftY = safeEmotion === 'surprised' ? 58 : safeEmotion === 'confused' ? 60 : safeEmotion === 'thinking' ? 62 : 63;
   const browRightY = safeEmotion === 'surprised' ? 58 : safeEmotion === 'confused' ? 65 : safeEmotion === 'thinking' ? 60 : 63;
 
-  // Mouth shapes
+  // Mouth shapes (animated when Prof. Viz is speaking!)
   const renderMouth = () => {
+    if (isSpeaking) {
+      return (
+        <motion.ellipse
+          cx="100"
+          cy="98"
+          rx="8"
+          ry="6"
+          fill="#BE123C"
+          stroke="#1E293B"
+          strokeWidth="2.5"
+          animate={{ ry: [2.5, 7.5, 3, 6.5, 2.5] }}
+          transition={{ repeat: Infinity, duration: 0.48 }}
+        />
+      );
+    }
     switch (safeEmotion) {
       case 'happy':
       case 'celebrating':
