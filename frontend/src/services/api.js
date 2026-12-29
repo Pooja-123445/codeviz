@@ -26,9 +26,9 @@ async function safeFetchJson(url, options = {}, timeoutMs = 4500) {
 
 export async function checkServiceHealth() {
   const [backend, execution, ai] = await Promise.allSettled([
-    safeFetchJson(`${BACKEND_URL}/health`, {}, 1800),
-    safeFetchJson(`${EXECUTION_URL}/health`, {}, 1800),
-    safeFetchJson(`${AI_URL}/health`, {}, 1800),
+    safeFetchJson(`${BACKEND_URL}/health`, {}, 15000),
+    safeFetchJson(`${EXECUTION_URL}/health`, {}, 15000),
+    safeFetchJson(`${AI_URL}/health`, {}, 15000),
   ]);
   return {
     backend: backend.status === 'fulfilled' ? backend.value : null,
@@ -60,7 +60,7 @@ export async function executeJavaSubmission({ sourceCode, questionText }) {
       method: 'POST',
       body: JSON.stringify({ sourceCode, questionText }),
     },
-    10000
+    60000
   );
 }
 
@@ -71,7 +71,7 @@ export async function requestTeacherExplanations({ sourceCode, questionText, ste
       method: 'POST',
       body: JSON.stringify({ sourceCode, questionText, steps, language }),
     },
-    10000
+    60000
   );
 }
 
@@ -82,6 +82,6 @@ export async function askTeacherDoubt(payload) {
       method: 'POST',
       body: JSON.stringify(payload),
     },
-    15000
+    60000
   );
 }

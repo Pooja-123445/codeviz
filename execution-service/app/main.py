@@ -28,13 +28,14 @@ app = FastAPI(title="CodeViz Execution Service", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000,http://localhost:8080").split(","),
+    allow_origins=[o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000,http://localhost:8080").split(",") if o.strip()],
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-EXECUTION_TIMEOUT_SEC = float(os.getenv("EXECUTION_TIMEOUT_MS", "3000")) / 1000.0
+EXECUTION_TIMEOUT_SEC = max(float(os.getenv("EXECUTION_TIMEOUT_MS", "12000")) / 1000.0, 10.0)
 MAX_OUTPUT_BYTES = int(os.getenv("EXECUTION_MAX_OUTPUT_BYTES", "16384"))
 
 
@@ -60,7 +61,7 @@ class ExecuteRequest(BaseModel):
 def _parse_javac_errors(stderr: str) -> List[Dict[str, Any]]:
     issues = []
     for line in stderr.splitlines():
-        m = re.search(r"Main\.java:(\d+):\s*error:\s*(.+)", line)
+        m = re.search(r"\w+\.java:(\d+):\s*error:\s*(.+)", line)
         if m:
             issues.append({
                 "category": "CONFIRMED_COMPILER_ERROR",
@@ -80,23 +81,35 @@ def _parse_javac_errors(stderr: str) -> List[Dict[str, Any]]:
     return issues
 
 
+def _detect_java_class_name(source_code: str) -> str:
+    m_pub = re.search(r"\bpublic\s+class\s+([A-Za-z_]\w*)", source_code)
+    if m_pub:
+        return m_pub.group(1)
+    m_cls = re.search(r"\bclass\s+([A-Za-z_]\w*)", source_code)
+    if m_cls:
+        return m_cls.group(1)
+    return "Main"
+
+
 def _run_with_local_jdk(source_code: str) -> Dict[str, Any]:
     tmp_dir = tempfile.mkdtemp(prefix="codeviz_jdk_")
     try:
         wrapped = source_code
         if "class " not in source_code:
             wrapped = f"public class Main {{\n    public static void main(String[] args) {{\n{source_code}\n    }}\n}}"
-        java_file = os.path.join(tmp_dir, "Main.java")
+        class_name = _detect_java_class_name(wrapped)
+        java_filename = f"{class_name}.java"
+        java_file = os.path.join(tmp_dir, java_filename)
         with open(java_file, "w", encoding="utf-8") as f:
             f.write(wrapped)
 
         t0 = time.perf_counter()
         comp = subprocess.run(
-            ["javac", "Main.java"],
+            ["javac", java_filename],
             cwd=tmp_dir,
             capture_output=True,
             text=True,
-            timeout=5.0,
+            timeout=15.0,
         )
         if comp.returncode != 0:
             return {
@@ -111,7 +124,7 @@ def _run_with_local_jdk(source_code: str) -> Dict[str, Any]:
             }
 
         run_proc = subprocess.run(
-            ["java", "-Xmx128m", "-XX:ActiveProcessorCount=1", "Main"],
+            ["java", "-Xmx128m", "-XX:TieredStopAtLevel=1", "-XX:ActiveProcessorCount=1", class_name],
             cwd=tmp_dir,
             capture_output=True,
             text=True,
