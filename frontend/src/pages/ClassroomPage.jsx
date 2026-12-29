@@ -92,7 +92,13 @@ export default function ClassroomPage() {
   const scrollContainerRef = useRef(null);
   const stepCardRefs = useRef([]);
   const ignoreObserverRef = useRef(false);
+  const userScrolledAtRef = useRef(0);
+  const stepIndexRef = useRef(0);
   const isTa = language === 'ta';
+
+  useEffect(() => {
+    stepIndexRef.current = stepIndex;
+  }, [stepIndex]);
 
   // Auto-run current draft code if student navigates straight to /classroom
   useEffect(() => {
@@ -145,9 +151,9 @@ export default function ClassroomPage() {
     }
   }, [totalSteps]);
 
-  // Auto-play timer
+  // Auto-play timer (disabled while Virtual Board modal or Quiz is open)
   useEffect(() => {
-    if (!isPlaying || totalSteps === 0) return;
+    if (!isPlaying || boardOpen || quizOpen || totalSteps === 0) return;
     const intervalMs = Math.max(450, Math.round((voiceEnabled ? 3400 : 1500) / speed));
     const id = setInterval(() => {
       setStepIndex((prev) => {
@@ -160,13 +166,14 @@ export default function ClassroomPage() {
       });
     }, intervalMs);
     return () => clearInterval(id);
-  }, [isPlaying, speed, totalSteps, voiceEnabled]);
+  }, [isPlaying, boardOpen, quizOpen, speed, totalSteps, voiceEnabled]);
 
   useEffect(() => {
+    if (boardOpen) return;
     setTeacherEmotionOverride(null);
     setSelectedLineNote(null);
     if (voiceEnabled || bottomTab === 'chalk') playChalkSound();
-  }, [stepIndex, voiceEnabled, bottomTab]);
+  }, [stepIndex, voiceEnabled, bottomTab, boardOpen]);
 
   // Stop speech on unmount
   useEffect(() => () => stopSpeaking(), []);
@@ -182,25 +189,45 @@ export default function ClassroomPage() {
       ? `Step ${currentStep.step} on line ${currentStep.line}: ${currentStep.expression}`
       : '');
 
-  // Speak automatically when voiceEnabled is ON and step or language changes
+  // Speak automatically when voiceEnabled is ON and step or language changes (not while Virtual Board speaks)
   useEffect(() => {
-    if (!voiceEnabled || !spokenText) return;
+    if (boardOpen || !voiceEnabled || !spokenText) return;
     speakText(spokenText, language, {
       rate: Math.min(1.25, Math.max(0.85, speed)),
       onStart: () => setIsSpeaking(true),
       onEnd: () => setIsSpeaking(false),
     });
-  }, [voiceEnabled, stepIndex, language, spokenText, speed]);
+  }, [boardOpen, voiceEnabled, stepIndex, language, spokenText, speed]);
 
-  // Scroll-to-Explain IntersectionObserver inside the Step Story Timeline
+  // Scroll-to-Explain IntersectionObserver inside the Step Story Timeline.
+  // ONLY reacts right after a real user scroll inside the timeline — never snaps Next/Play back to Step 1!
   useEffect(() => {
-    if (bottomTab !== 'scroll' || !scrollSyncEnabled || isPlaying || totalSteps === 0) return;
+    if (
+      boardOpen ||
+      quizOpen ||
+      doubtOpen ||
+      bottomTab !== 'scroll' ||
+      !scrollSyncEnabled ||
+      isPlaying ||
+      totalSteps === 0
+    ) {
+      return;
+    }
     const root = scrollContainerRef.current;
     if (!root) return;
+
+    const handleUserScroll = () => {
+      userScrolledAtRef.current = Date.now();
+    };
+    root.addEventListener('scroll', handleUserScroll, { passive: true });
+    root.addEventListener('wheel', handleUserScroll, { passive: true });
+    root.addEventListener('touchmove', handleUserScroll, { passive: true });
 
     const observer = new IntersectionObserver(
       (entries) => {
         if (ignoreObserverRef.current) return;
+        // Ignore initial/non-scroll observer callbacks so buttons like Next/Prev/Play never get overwritten
+        if (Date.now() - userScrolledAtRef.current > 600) return;
         let best = null;
         for (const entry of entries) {
           if (entry.isIntersecting) {
@@ -211,7 +238,7 @@ export default function ClassroomPage() {
         }
         if (best) {
           const idx = Number(best.target.getAttribute('data-step-idx'));
-          if (!Number.isNaN(idx) && idx !== stepIndex) {
+          if (!Number.isNaN(idx) && idx !== stepIndexRef.current) {
             setStepIndex(idx);
           }
         }
@@ -222,8 +249,13 @@ export default function ClassroomPage() {
     stepCardRefs.current.forEach((el) => {
       if (el) observer.observe(el);
     });
-    return () => observer.disconnect();
-  }, [bottomTab, scrollSyncEnabled, isPlaying, totalSteps, stepIndex]);
+    return () => {
+      observer.disconnect();
+      root.removeEventListener('scroll', handleUserScroll);
+      root.removeEventListener('wheel', handleUserScroll);
+      root.removeEventListener('touchmove', handleUserScroll);
+    };
+  }, [boardOpen, quizOpen, doubtOpen, bottomTab, scrollSyncEnabled, isPlaying, totalSteps]);
 
   const teacherEmotion =
     teacherEmotionOverride || localizedExp?.emotion || currentStep?.teacherEmotion || 'explaining';

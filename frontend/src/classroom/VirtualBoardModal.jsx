@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Play,
@@ -51,11 +51,21 @@ export default function VirtualBoardModal({
   const [quizGuess, setQuizGuess] = useState(null);
   const [quizRevealed, setQuizRevealed] = useState(false);
   const [boardEnded, setBoardEnded] = useState(false);
+  const codeLineRefs = useRef({});
 
   const isTa = language === 'ta';
   const totalSteps = steps.length;
   const currentStep = steps[Math.min(stepIndex, Math.max(0, totalSteps - 1))] || null;
   const sourceLines = useMemo(() => (sourceCode || '').split('\n'), [sourceCode]);
+
+  // Smoothly scroll the active Java line into view inside the Virtual Board code panel
+  useEffect(() => {
+    if (!open || !currentStep) return;
+    const el = codeLineRefs.current[currentStep.line];
+    if (el && el.scrollIntoView) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [open, currentStep]);
 
   const activeExpObj = explanations.find((e) => e.step === currentStep?.step);
   const locExp = activeExpObj ? activeExpObj[language] || activeExpObj.en : null;
@@ -288,6 +298,9 @@ export default function VirtualBoardModal({
                   return (
                     <div
                       key={ln}
+                      ref={(el) => {
+                        codeLineRefs.current[ln] = el;
+                      }}
                       onClick={() => lineText.trim() && reTeachFromLine(ln)}
                       className={`flex cursor-pointer gap-2 rounded px-1.5 py-0.5 transition ${
                         active
