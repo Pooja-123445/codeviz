@@ -119,6 +119,22 @@ def explain_step(step: Dict[str, Any], language: str = "en") -> Dict[str, str]:
     return _enrich_step_pedagogy(_explain_step_core(step, language), step, language)
 
 
+def _fmt_pointer_snapshot(extra: Dict[str, Any]) -> str:
+    ptrs = extra.get("activePointers") or {}
+    if not ptrs:
+        return ""
+    parts = []
+    for name, info in ptrs.items():
+        idx = info.get("index")
+        target = info.get("target", "arr")
+        elem = info.get("element")
+        if info.get("inBounds") and elem is not None:
+            parts.append(f"{name}={idx} ({target}[{idx}]={elem})")
+        else:
+            parts.append(f"{name}={idx} (out of bounds)")
+    return ", ".join(parts)
+
+
 def _explain_step_core(step: Dict[str, Any], language: str = "en") -> Dict[str, str]:
     event = step.get("event", "")
     expr = step.get("expression", "")
@@ -129,6 +145,10 @@ def _explain_step_core(step: Dict[str, Any], language: str = "en") -> Dict[str, 
     ptr_idx = step.get("pointerIndex")
     cond_res = step.get("conditionResult")
     extra = step.get("extra") or {}
+    breakdown = extra.get("breakdown") or {}
+    loop_info = extra.get("loopAnalysis") or {}
+    dec_info = extra.get("decisionAnalysis") or {}
+    ptr_summary = _fmt_pointer_snapshot(extra)
 
     if language == "ta":
         if event == "ARRAY_INITIALIZED":
@@ -143,25 +163,32 @@ def _explain_step_core(step: Dict[str, Any], language: str = "en") -> Dict[str, 
             }
         if event == "VARIABLE_INITIALIZED":
             val = variables.get(target, result)
+            bd_note = ""
+            if breakdown.get("formula"):
+                bd_note = f" கணக்கீடு: {breakdown['formula']}."
+            if breakdown.get("originNote"):
+                bd_note += f" ({breakdown['originNote']})"
             return {
                 "explanation": (
-                    f"வரி {line}-இல் '{target}' என்ற variable box உருவாக்கி, அதில் {val} என்ற மதிப்பை சேமிக்கிறோம்."
+                    f"வரி {line}-இல் '{target}' என்ற variable box உருவாக்கி, அதில் {val} என்ற மதிப்பை சேமிக்கிறோம்.{bd_note}"
                 ),
-                "tip": "ஒரு variable என்பது பெயர் கொண்ட சிறிய storage box போல நினைத்துக் கொள்ளுங்கள்.",
+                "tip": ptr_summary or "ஒரு variable என்பது பெயர் கொண்ட சிறிய storage box போல நினைத்துக் கொள்ளுங்கள்.",
                 "emotion": "explaining",
             }
         if event == "VARIABLE_UPDATED":
             old_v = extra.get("oldValue")
             new_v = extra.get("newValue", variables.get(target))
-            if "++" in expr:
+            if "++" in expr or "--" in expr:
+                dest_note = f" {breakdown['originNote']}" if breakdown.get("originNote") else ""
                 return {
-                    "explanation": f"வரி {line}-இல் '{target}' மதிப்பு 1 அதிகரிக்கிறது ({result}). இப்போது pointer அடுத்த பெட்டிக்கு நகரும்!",
-                    "tip": f"தற்போதைய மதிப்பு: {target} = {variables.get(target)}.",
+                    "explanation": f"வரி {line}-இல் '{target}' மதிப்பு {old_v}-இலிருந்து {new_v}-ஆக நகர்கிறது ({result}).{dest_note}",
+                    "tip": f"Pointers: {ptr_summary}" if ptr_summary else f"தற்போதைய மதிப்பு: {target} = {variables.get(target)}.",
                     "emotion": "explaining",
                 }
+            bd_formula = f" ({breakdown['formula']})" if breakdown.get("formula") else ""
             return {
                 "explanation": (
-                    f"வரி {line}-இல் '{target}' box-இன் மதிப்பை {old_v}-இலிருந்து {new_v}-ஆக மாற்றுகிறோம்! "
+                    f"வரி {line}-இல் '{target}' box-இன் மதிப்பை {old_v}-இலிருந்து {new_v}-ஆக மாற்றுகிறோம்{bd_formula}! "
                     f"காரணம்: {expr}."
                 ),
                 "tip": f"தற்போதைய memory நிலை: {_fmt_vars(variables)}",
@@ -178,29 +205,35 @@ def _explain_step_core(step: Dict[str, Any], language: str = "en") -> Dict[str, 
             }
         if event == "LOOP_ITERATION_START":
             if cond_res is True or cond_res is None:
+                bounds = f" {loop_info['boundsSummary']}" if loop_info.get("boundsSummary") else ""
+                ptr_txt = f" Pointers: {ptr_summary}." if ptr_summary else (f" இப்போது index {ptr_idx}-இல் இருக்கிறோம்." if ptr_idx is not None else "")
                 return {
                     "explanation": (
-                        f"Loop நிபந்தனை சரிபார்க்கிறோம்: {expr} ({result}). இது TRUE என்பதால் loop உள்ளே செல்கிறோம்! "
-                        + (f"இப்போது index {ptr_idx}-இல் இருக்கிறோம்." if ptr_idx is not None else "")
+                        f"Loop நிபந்தனை சரிபார்க்கிறோம்: {expr} ({result}). இது TRUE என்பதால் loop உள்ளே செல்கிறோம்!{ptr_txt}{bounds}"
                     ),
-                    "tip": "நிபந்தனை TRUE இருக்கும் வரை loop திரும்பத் திரும்ப இயங்கும்.",
+                    "tip": "நிபந்தனை TRUE இருக்கும் வரை loop திரும்பத் திரும்ப இயங்கும்; FALSE ஆனவுடன் நின்றுவிடும்.",
                     "emotion": "explaining",
                 }
         if event == "LOOP_COMPLETED":
+            bounds = f" {loop_info['whatHappensNow']}" if loop_info.get("whatHappensNow") else ""
             return {
-                "explanation": f"Loop நிபந்தனை ({expr}) FALSE ஆகிவிட்டது! எனவே loop முடிந்து அடுத்த வரிக்கு செல்கிறோம்.",
+                "explanation": f"Loop நிபந்தனை ({expr}) FALSE ஆகிவிட்டது! எனவே loop முடிந்து அடுத்த வரிக்கு செல்கிறோம்.{bounds}",
                 "tip": "எல்லா உறுப்புகளையும் பார்த்து முடித்துவிட்டோம்!",
                 "emotion": "happy",
             }
         if event == "CONDITION_EVALUATED":
+            true_act = dec_info.get("trueAction")
+            false_act = dec_info.get("falseAction")
             if cond_res:
+                act_note = f" இதனால் `{true_act}` இயங்கும்." if true_act else ""
                 return {
-                    "explanation": f"வரி {line}-இல் ஒப்பீடு செய்கிறோம்: {expr} → {result}. இது TRUE! அதனால் if-க்கு உள்ளே உள்ள code இயங்கும்.",
-                    "tip": "TRUE என்றால் பச்சை பாதையைப் பின்பற்றுகிறோம்.",
+                    "explanation": f"வரி {line}-இல் ஒப்பீடு செய்கிறோம்: {expr} → {result}. இது TRUE!{act_note}",
+                    "tip": f"Pointers: {ptr_summary}" if ptr_summary else "TRUE என்றால் பச்சை பாதையைப் பின்பற்றுகிறோம்.",
                     "emotion": "happy",
                 }
+            act_note = f" இதனால் {false_act}." if false_act else ""
             return {
-                "explanation": f"வரி {line}-இல் ஒப்பீடு செய்கிறோம்: {expr} → {result}. இது FALSE என்பதால் if உள்ளே உள்ள code-ஐ தவிர்த்துவிடுவோம்.",
+                "explanation": f"வரி {line}-இல் ஒப்பீடு செய்கிறோம்: {expr} → {result}. இது FALSE என்பதால் if உள்ளே உள்ள code-ஐ தவிர்த்துவிடுவோம்.{act_note}",
                 "tip": "FALSE என்றால் இந்த மாற்றம் தேவையில்லை — பாதுகாப்பாக அடுத்த படிக்குச் செல்லலாம்!",
                 "emotion": "thinking",
             }
@@ -301,25 +334,35 @@ def _explain_step_core(step: Dict[str, Any], language: str = "en") -> Dict[str, 
         }
     if event == "VARIABLE_INITIALIZED":
         val = variables.get(target, result)
+        bd_formula = breakdown.get("formula")
+        origin_note = breakdown.get("originNote")
+        detail_msg = ""
+        if bd_formula:
+            detail_msg += f" Calculation: {bd_formula}."
+        if origin_note:
+            detail_msg += f" {origin_note}"
         return {
             "explanation": (
-                f"On line {line}, we create a labelled box named '{target}' and store the value {val} inside it."
+                f"On line {line}, we create '{target}' and store {val}.{detail_msg}"
             ),
-            "tip": "Think of a variable as a named box that holds one value at a time.",
+            "tip": ptr_summary or "Think of a variable as a named box that holds its live computed value.",
             "emotion": "explaining",
         }
     if event == "VARIABLE_UPDATED":
         old_v = extra.get("oldValue")
         new_v = extra.get("newValue", variables.get(target))
-        if "++" in expr:
+        if "++" in expr or "--" in expr:
+            direction = "forward (+1)" if "++" in expr else "backward (-1)"
+            dest = f" {breakdown['originNote']}" if breakdown.get("originNote") else ""
             return {
-                "explanation": f"We bump '{target}' up by 1 ({result}), moving our pointer to the next box!",
-                "tip": f"Updated pointer: {target} = {variables.get(target)}.",
+                "explanation": f"We move pointer '{target}' {direction} ({old_v} → {new_v}).{dest}",
+                "tip": f"Live pointers: {ptr_summary}" if ptr_summary else f"Updated pointer: {target} = {variables.get(target)}.",
                 "emotion": "explaining",
             }
+        bd_formula = f" ({breakdown['formula']})" if breakdown.get("formula") else ""
         return {
             "explanation": (
-                f"We replace the value inside '{target}' from {old_v} to {new_v} using '{expr}'."
+                f"We update '{target}' from {old_v} to {new_v} via '{expr}'{bd_formula}."
             ),
             "tip": f"Memory right now: {_fmt_vars(variables)}",
             "emotion": "celebrating" if target in ("max", "min", "sum", "foundIndex") else "explaining",
@@ -334,30 +377,38 @@ def _explain_step_core(step: Dict[str, Any], language: str = "en") -> Dict[str, 
             "emotion": "celebrating",
         }
     if event == "LOOP_ITERATION_START":
+        bounds = f" {loop_info['boundsSummary']}" if loop_info.get("boundsSummary") else ""
+        ptr_txt = f" Active pointers: {ptr_summary}." if ptr_summary else (f" Currently at index {ptr_idx}." if ptr_idx is not None else "")
         return {
             "explanation": (
-                f"Checking loop condition '{expr}': {result}. Because it is TRUE, we enter the loop body"
-                + (f" at index {ptr_idx}." if ptr_idx is not None else ".")
+                f"Checking loop guard '{expr}': {result}. Because it is TRUE, we enter the loop body.{ptr_txt}{bounds}"
             ),
-            "tip": "A loop keeps repeating as long as its condition evaluates to TRUE.",
+            "tip": "A loop keeps repeating while its guard is TRUE and stops the instant it turns FALSE.",
             "emotion": "explaining",
         }
     if event == "LOOP_COMPLETED":
+        what_now = f" {loop_info['whatHappensNow']}" if loop_info.get("whatHappensNow") else ""
         return {
-            "explanation": f"Loop check '{expr}' evaluated to FALSE ({result}), so we exit the loop cleanly!",
-            "tip": "Great job — every element in range has been visited.",
+            "explanation": f"Loop guard '{expr}' evaluated to FALSE ({result}), so we exit the loop cleanly!{what_now}",
+            "tip": "All iterations in range are finished — moving to the next statement after the loop.",
             "emotion": "happy",
         }
     if event == "CONDITION_EVALUATED":
+        sub = dec_info.get("substituted")
+        true_act = dec_info.get("trueAction")
+        false_act = dec_info.get("falseAction")
+        sub_txt = f" ({sub})" if sub and sub != expr else ""
         if cond_res:
+            act_txt = f" Running: `{true_act}`." if true_act else ""
             return {
-                "explanation": f"Decision time on line {line}: '{expr}' → {result}. Since it is TRUE, we run the code inside the if block!",
-                "tip": "Green path! The condition passed.",
+                "explanation": f"Decision on line {line}: '{expr}'{sub_txt} → {result}. Since TRUE, we enter the if block!{act_txt}",
+                "tip": f"Pointers: {ptr_summary}" if ptr_summary else "Green path! The condition passed.",
                 "emotion": "happy",
             }
+        act_txt = f" Otherwise: {false_act}." if false_act else ""
         return {
-            "explanation": f"Decision time on line {line}: '{expr}' → {result}. Since it is FALSE, we skip the if block and keep our current values.",
-            "tip": "Not every check needs an update — skipping is completely normal!",
+            "explanation": f"Decision on line {line}: '{expr}'{sub_txt} → {result}. Since FALSE, we skip the if block.{act_txt}",
+            "tip": "Not every check triggers an update — skipping keeps the current state safe!",
             "emotion": "thinking",
         }
     if event == "STACK_INITIALIZED":

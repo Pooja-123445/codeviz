@@ -17,6 +17,7 @@ import {
   MessageCircleQuestion,
 } from 'lucide-react';
 import ProfViz from './ProfViz';
+import LiveDryRunCorner from './LiveDryRunCorner';
 import ExecutionVisualizer from '../visualizations/ExecutionVisualizer';
 import { isSpeechSupported, playChalkSound, speakText, stopSpeaking } from '../utils/speech';
 
@@ -325,8 +326,8 @@ export default function VirtualBoardModal({
             </div>
           </div>
 
-          {/* 3-Column Living Classroom: Teacher | Full Code | Chalkboard + Golden Box Stage */}
-          <div className="chalkboard-grid grid flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[190px_300px_1fr]">
+          {/* 3-Column Living Classroom: Teacher | Full Code + Continuous Dry Run Corner | Chalkboard + Golden Box Stage */}
+          <div className="chalkboard-grid grid flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[190px_350px_1fr]">
             {/* Left: Animated Prof. Viz holding chalk */}
             <div className="flex flex-col items-center">
               <ProfViz
@@ -352,36 +353,49 @@ export default function VirtualBoardModal({
               </div>
             </div>
 
-            {/* Middle: Complete Source Code (Click any line to re-teach from that line → end) */}
-            <div className="flex max-h-[68vh] flex-col overflow-hidden rounded-2xl border border-white/15 bg-slate-950/75">
-              <div className="border-b border-white/10 px-3 py-2 font-mono text-[11px] font-bold text-amber-300">
-                Main.java · Click line to re-teach →
+            {/* Middle: Complete Source Code + Continuous Live Dry Run Corner */}
+            <div className="flex flex-col gap-3">
+              <div className="flex max-h-[36vh] flex-col overflow-hidden rounded-2xl border border-white/15 bg-slate-950/75">
+                <div className="border-b border-white/10 px-3 py-2 font-mono text-[11px] font-bold text-amber-300">
+                  Main.java · Click line to re-teach →
+                </div>
+                <div className="flex-1 overflow-auto p-2 font-mono text-[11.5px] leading-5">
+                  {sourceLines.map((lineText, idx) => {
+                    const ln = idx + 1;
+                    const active = currentStep.line === ln;
+                    return (
+                      <div
+                        key={ln}
+                        ref={(el) => {
+                          codeLineRefs.current[ln] = el;
+                        }}
+                        onClick={() => lineText.trim() && reTeachFromLine(ln)}
+                        className={`flex cursor-pointer gap-2 rounded px-1.5 py-0.5 transition ${
+                          active
+                            ? 'bg-amber-400/25 text-yellow-200 ring-1 ring-amber-400/70'
+                            : 'text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className={`w-5 shrink-0 text-right ${active ? 'font-bold text-amber-300' : 'text-slate-500'}`}>
+                          {ln}
+                        </span>
+                        <pre className="flex-1 overflow-x-auto whitespace-pre">{lineText || ' '}</pre>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="flex-1 overflow-auto p-2 font-mono text-[11.5px] leading-5">
-                {sourceLines.map((lineText, idx) => {
-                  const ln = idx + 1;
-                  const active = currentStep.line === ln;
-                  return (
-                    <div
-                      key={ln}
-                      ref={(el) => {
-                        codeLineRefs.current[ln] = el;
-                      }}
-                      onClick={() => lineText.trim() && reTeachFromLine(ln)}
-                      className={`flex cursor-pointer gap-2 rounded px-1.5 py-0.5 transition ${
-                        active
-                          ? 'bg-amber-400/25 text-yellow-200 ring-1 ring-amber-400/70'
-                          : 'text-slate-300 hover:bg-white/10'
-                      }`}
-                    >
-                      <span className={`w-5 shrink-0 text-right ${active ? 'font-bold text-amber-300' : 'text-slate-500'}`}>
-                        {ln}
-                      </span>
-                      <pre className="flex-1 overflow-x-auto whitespace-pre">{lineText || ' '}</pre>
-                    </div>
-                  );
-                })}
-              </div>
+
+              <LiveDryRunCorner
+                steps={steps}
+                stepIndex={stepIndex}
+                onSelectStep={(idx) => {
+                  setStepIndex(idx);
+                  setBoardEnded(false);
+                }}
+                language={language}
+                maxHeightClass="max-h-[26vh]"
+              />
             </div>
 
             {/* Right: Live Chalk Writing + Full Golden Box Visual Stage + Finale Check-in */}

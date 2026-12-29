@@ -84,3 +84,56 @@ def test_contextual_doubt_tamil():
     data = r.json()
     assert "max" in data["answer"]
     assert "வரி" in data["answer"]
+
+
+def test_explain_includes_inner_process_breakdown_and_loop_bounds():
+    r = client.post("/explain", json={
+        "questionText": "Two pointers search",
+        "language": "en",
+        "steps": [
+            {
+                "step": 1,
+                "line": 4,
+                "event": "VARIABLE_INITIALIZED",
+                "expression": "int right = n - 1",
+                "evaluatedResult": "5 - 1 = 4",
+                "targetName": "right",
+                "variables": {"arr": [1, 3, 4, 6, 8], "n": 5, "left": 0, "right": 4},
+                "extra": {
+                    "breakdown": {
+                        "formula": "5 - 1 = 4",
+                        "originNote": "n = 5; subtracting 1 converts length to 0-based last index (5 - 1 = 4).",
+                    },
+                    "activePointers": {
+                        "left": {"index": 0, "target": "arr", "element": 1, "inBounds": True},
+                        "right": {"index": 4, "target": "arr", "element": 8, "inBounds": True},
+                    },
+                },
+            },
+            {
+                "step": 2,
+                "line": 6,
+                "event": "LOOP_ITERATION_START",
+                "expression": "left < right",
+                "evaluatedResult": "0 < 4 → TRUE",
+                "conditionResult": True,
+                "variables": {"arr": [1, 3, 4, 6, 8], "left": 0, "right": 4},
+                "extra": {
+                    "loopAnalysis": {
+                        "boundsSummary": "Two-side guard: continues while left (0) < right (4). Stops when left >= right.",
+                    },
+                    "activePointers": {
+                        "left": {"index": 0, "target": "arr", "element": 1, "inBounds": True},
+                        "right": {"index": 4, "target": "arr", "element": 8, "inBounds": True},
+                    },
+                },
+            },
+        ],
+    })
+    assert r.status_code == 200
+    exps = r.json()["explanations"]
+    assert "5 - 1 = 4" in exps[0]["en"]["explanation"]
+    assert "0-based" in exps[0]["en"]["explanation"]
+    assert "left=0" in exps[1]["en"]["explanation"]
+    assert "Two-side guard" in exps[1]["en"]["explanation"]
+    assert "வரி" in exps[0]["ta"]["explanation"]

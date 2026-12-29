@@ -25,6 +25,8 @@ KEYWORDS = {
     "new", "if", "else", "for", "while", "break", "continue", "return",
     "import", "true", "false", "null", "int", "long", "double", "float",
     "boolean", "String", "char", "Stack", "Queue", "LinkedList", "Integer",
+    "HashMap", "HashSet", "ArrayList", "StringBuilder", "Map", "Set", "List",
+    "Character", "Boolean", "Double",
 }
 
 MULTI_OPS = {"==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%="}
@@ -247,6 +249,25 @@ class VarDecl(Stmt):
 
 
 @dataclass
+class VarDeclList(Stmt):
+    decls: List[VarDecl]
+
+
+@dataclass
+class StmtList(Stmt):
+    stmts: List[Stmt]
+
+
+@dataclass
+class MethodDef:
+    line: int
+    return_type: str
+    name: str
+    params: List[Tuple[str, str]]
+    body: Block
+
+
+@dataclass
 class Assign(Stmt):
     target: str
     index_expr: Optional[Any]
@@ -361,6 +382,20 @@ class BinaryExpr(Expr):
 
 
 @dataclass
+class TernaryExpr(Expr):
+    cond: Expr
+    true_expr: Expr
+    false_expr: Expr
+
+
+@dataclass
+class IncDecExpr(Expr):
+    target: str
+    op: str  # ++ or --
+    prefix: bool
+
+
+@dataclass
 class FieldAccess(Expr):
     obj: Expr
     field_name: str
@@ -377,13 +412,18 @@ class MethodCall(Expr):
 # Parser
 # ---------------------------------------------------------------------------
 
-TYPE_KEYWORDS = {"int", "long", "double", "float", "boolean", "String", "char", "Stack", "Queue", "LinkedList"}
+TYPE_KEYWORDS = {
+    "int", "long", "double", "float", "boolean", "String", "char",
+    "Stack", "Queue", "LinkedList", "HashMap", "HashSet", "ArrayList",
+    "StringBuilder", "Map", "Set", "List", "Character", "Boolean", "Double",
+}
 
 
 class Parser:
     def __init__(self, tokens: List[Token]):
         self.tokens = tokens
         self.pos = 0
+        self.methods: Dict[str, MethodDef] = {}
 
     def peek(self, offset: int = 0) -> Token:
         idx = self.pos + offset
@@ -446,12 +486,23 @@ class Parser:
         return self.peek(idx).kind == "KW" and self.peek(idx).value == "class"
 
     def _find_main_body(self) -> Optional[List[Stmt]]:
+        main_stmts: Optional[List[Stmt]] = None
         while not self.check("OP", "}") and not self.check("EOF"):
             if self._is_main_method_header():
                 while not self.check("OP", "{") and not self.check("EOF"):
                     self.advance()
                 block = self.parse_block()
-                return block.stmts
+                main_stmts = block.stmts
+                continue
+
+            # Try parsing a helper static method inside the class
+            saved = self.pos
+            helper = self._try_parse_helper_method()
+            if helper is not None:
+                self.methods[helper.name] = helper
+                continue
+            self.pos = saved
+
             # Skip other declarations or nested classes cleanly
             depth = 0
             started = False
@@ -476,7 +527,43 @@ class Parser:
                     self.advance()
         if self.check("OP", "}"):
             self.advance()
-        return None
+        return main_stmts
+
+    def _try_parse_helper_method(self) -> Optional[MethodDef]:
+        try:
+            while self.peek().value in ("public", "private", "protected", "final", "static"):
+                self.advance()
+            line = self.peek().line
+            if not (self.check("KW", "void") or self._is_type_start()):
+                return None
+            ret_type = "void" if self.match("KW", "void") else self._parse_type()[0]
+            if not self.check("ID"):
+                return None
+            name = self.advance().value
+            if not self.match("OP", "("):
+                return None
+            params: List[Tuple[str, str]] = []
+            if not self.check("OP", ")"):
+                while True:
+                    if not self._is_type_start():
+                        return None
+                    p_type, p_arr = self._parse_type()
+                    if not self.check("ID"):
+                        return None
+                    p_name = self.advance().value
+                    if self.check("OP", "[") and self.peek(1).value == "]":
+                        self.advance()
+                        self.advance()
+                        p_arr = True
+                    params.append((f"{p_type}[]" if p_arr else p_type, p_name))
+                    if not self.match("OP", ","):
+                        break
+            if not self.match("OP", ")") or not self.check("OP", "{"):
+                return None
+            body = self.parse_block()
+            return MethodDef(line=line, return_type=ret_type, name=name, params=params, body=body)
+        except Exception:
+            return None
 
     def _is_main_method_header(self) -> bool:
         for i in range(0, 8):
@@ -539,12 +626,21 @@ class Parser:
 
     def _parse_type(self) -> Tuple[str, bool]:
         base = self.advance().value
-        # Optional generics e.g. Stack<Integer>
+        # Optional generics e.g. Stack<Integer>, HashMap<Integer, Integer>
         if self.match("OP", "<"):
             inner = []
-            while not self.check("OP", ">") and not self.check("EOF"):
-                inner.append(self.advance().value)
-            self.expect("OP", ">", "Missing '>' in generic type")
+            depth = 1
+            while depth > 0 and not self.check("EOF"):
+                tok = self.advance()
+                if tok.kind == "OP" and tok.value == "<":
+                    depth += 1
+                    inner.append("<")
+                elif tok.kind == "OP" and tok.value == ">":
+                    depth -= 1
+                    if depth > 0:
+                        inner.append(">")
+                else:
+                    inner.append(tok.value)
             base = f"{base}<{''.join(inner)}>"
         is_array = False
         if self.check("OP", "[") and self.peek(1).value == "]":
@@ -553,23 +649,29 @@ class Parser:
             is_array = True
         return base, is_array
 
-    def parse_var_decl(self, require_semi: bool = True) -> VarDecl:
+    def parse_var_decl(self, require_semi: bool = True) -> Stmt:
         line = self.peek().line
         base_type, is_array = self._parse_type()
-        name_tok = self.expect("ID", msg="Expected variable name")
-        if self.check("OP", "[") and self.peek(1).value == "]":
-            self.advance()
-            self.advance()
-            is_array = True
-        init = None
-        if self.match("OP", "="):
-            if self.check("OP", "{"):
-                init = self.parse_array_lit()
-            else:
-                init = self.parse_expr()
+        decls: List[VarDecl] = []
+        while True:
+            name_tok = self.expect("ID", msg="Expected variable name")
+            item_is_array = is_array
+            if self.check("OP", "[") and self.peek(1).value == "]":
+                self.advance()
+                self.advance()
+                item_is_array = True
+            init = None
+            if self.match("OP", "="):
+                if self.check("OP", "{"):
+                    init = self.parse_array_lit()
+                else:
+                    init = self.parse_expr()
+            decls.append(VarDecl(line=line, var_type=base_type, name=name_tok.value, is_array=item_is_array, init=init))
+            if not self.match("OP", ","):
+                break
         if require_semi:
-            self.expect("OP", ";", f"Missing ';' after declaration of '{name_tok.value}' on line {line}")
-        return VarDecl(line=line, var_type=base_type, name=name_tok.value, is_array=is_array, init=init)
+            self.expect("OP", ";", f"Missing ';' after declaration of '{decls[-1].name}' on line {line}")
+        return decls[0] if len(decls) == 1 else VarDeclList(line=line, decls=decls)
 
     def parse_simple_stmt(self) -> Stmt:
         t = self.peek()
@@ -649,7 +751,12 @@ class Parser:
         cond = None if self.check("OP", ";") else self.parse_expr()
         self.expect("OP", ";", "Expected ';' in for loop header")
 
-        update = None if self.check("OP", ")") else self.parse_simple_stmt()
+        update: Optional[Stmt] = None
+        if not self.check("OP", ")"):
+            updates = [self.parse_simple_stmt()]
+            while self.match("OP", ","):
+                updates.append(self.parse_simple_stmt())
+            update = updates[0] if len(updates) == 1 else StmtList(line=tok.line, stmts=updates)
         self.expect("OP", ")", "Expected ')' after for loop header")
 
         body = self.parse_stmt()
@@ -677,7 +784,17 @@ class Parser:
 
     # Expression precedence climbing
     def parse_expr(self) -> Expr:
-        return self.parse_or()
+        return self.parse_ternary()
+
+    def parse_ternary(self) -> Expr:
+        expr = self.parse_or()
+        if self.match("OP", "?"):
+            line = self.tokens[self.pos - 1].line
+            t_expr = self.parse_expr()
+            self.expect("OP", ":", "Expected ':' in ternary expression")
+            f_expr = self.parse_ternary()
+            return TernaryExpr(line=line, cond=expr, true_expr=t_expr, false_expr=f_expr)
+        return expr
 
     def parse_or(self) -> Expr:
         expr = self.parse_and()
@@ -723,6 +840,10 @@ class Parser:
 
     def parse_unary(self) -> Expr:
         t = self.peek()
+        if t.kind == "OP" and t.value in ("++", "--"):
+            self.advance()
+            id_tok = self.expect("ID", msg=f"Expected variable name after '{t.value}'")
+            return IncDecExpr(line=t.line, target=id_tok.value, op=t.value, prefix=True)
         if t.kind == "OP" and t.value in ("!", "-", "+"):
             self.advance()
             return UnaryExpr(line=t.line, op=t.value, operand=self.parse_unary())
@@ -738,6 +859,17 @@ class Parser:
                     expr = ArrayAccess(line=expr.line, name=expr.name, index=idx)
                 else:
                     raise JavaSyntaxError("Only variable array indexing is supported", expr.line)
+            elif self.peek().kind == "OP" and self.peek().value in ("++", "--") and isinstance(expr, VarRef):
+                op = self.advance().value
+                expr = IncDecExpr(line=expr.line, target=expr.name, op=op, prefix=False)
+            elif isinstance(expr, VarRef) and self.match("OP", "("):
+                args: List[Expr] = []
+                if not self.check("OP", ")"):
+                    args.append(self.parse_expr())
+                    while self.match("OP", ","):
+                        args.append(self.parse_expr())
+                self.expect("OP", ")", "Expected ')' after method arguments")
+                expr = MethodCall(line=expr.line, receiver=None, name=expr.name, args=args)
             elif self.match("OP", "."):
                 member = self.advance()
                 if member.kind not in ("ID", "KW"):
@@ -787,6 +919,8 @@ class Parser:
                     self.advance()
                 self.expect("OP", ">")
             if self.match("OP", "["):
+                if self.match("OP", "]"):
+                    return self.parse_array_lit()
                 size = self.parse_expr()
                 self.expect("OP", "]")
                 return NewArray(line=t.line, elem_type=class_tok.value, size=size)
@@ -837,12 +971,57 @@ def fmt_expr(e: Optional[Expr]) -> str:
         return f"{e.op}{fmt_expr(e.operand)}"
     if isinstance(e, BinaryExpr):
         return f"{fmt_expr(e.left)} {e.op} {fmt_expr(e.right)}"
+    if isinstance(e, TernaryExpr):
+        return f"{fmt_expr(e.cond)} ? {fmt_expr(e.true_expr)} : {fmt_expr(e.false_expr)}"
+    if isinstance(e, IncDecExpr):
+        return f"{e.op}{e.target}" if e.prefix else f"{e.target}{e.op}"
     if isinstance(e, FieldAccess):
         return f"{fmt_expr(e.obj)}.{e.field_name}"
     if isinstance(e, MethodCall):
         rec = f"{fmt_expr(e.receiver)}." if e.receiver else ""
         return f"{rec}{e.name}({', '.join(fmt_expr(x) for x in e.args)})"
     return ""
+
+
+def fmt_stmt_summary(stmt: Optional[Stmt]) -> str:
+    if stmt is None:
+        return ""
+    if isinstance(stmt, Block):
+        if not stmt.stmts:
+            return "{}"
+        parts = [fmt_stmt_summary(s) for s in stmt.stmts[:3]]
+        suffix = " ..." if len(stmt.stmts) > 3 else ""
+        return "; ".join(p for p in parts if p) + suffix
+    if isinstance(stmt, VarDecl):
+        init_s = f" = {fmt_expr(stmt.init)}" if stmt.init is not None else ""
+        return f"{stmt.var_type} {stmt.name}{init_s}"
+    if isinstance(stmt, VarDeclList):
+        return ", ".join(fmt_stmt_summary(d) for d in stmt.decls)
+    if isinstance(stmt, Assign):
+        idx_s = f"[{fmt_expr(stmt.index_expr)}]" if stmt.index_expr is not None else ""
+        return f"{stmt.target}{idx_s} {stmt.op} {fmt_expr(stmt.value)}"
+    if isinstance(stmt, UpdateStmt):
+        return f"{stmt.target}{stmt.op}"
+    if isinstance(stmt, StmtList):
+        return ", ".join(fmt_stmt_summary(s) for s in stmt.stmts)
+    if isinstance(stmt, BreakStmt):
+        return "break (exit loop)"
+    if isinstance(stmt, ContinueStmt):
+        return "continue (next iteration)"
+    if isinstance(stmt, ReturnStmt):
+        return f"return {fmt_expr(stmt.value)}".strip()
+    if isinstance(stmt, ExprStmt):
+        return fmt_expr(stmt.expr)
+    if isinstance(stmt, IfStmt):
+        return f"if ({fmt_expr(stmt.cond)}) ..."
+    return ""
+
+
+POINTER_VAR_NAMES = {
+    "i", "j", "k", "idx", "left", "right", "l", "r", "low", "high", "mid",
+    "start", "end", "slow", "fast", "read", "write", "p1", "p2", "curr", "prev",
+    "windowStart", "windowEnd",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -859,6 +1038,29 @@ class _QueueBox:
         self.items: List[Any] = []
 
 
+class _MapBox:
+    def __init__(self):
+        self.items: Dict[Any, Any] = {}
+
+
+class _SetBox:
+    def __init__(self):
+        self.items: List[Any] = []
+
+
+class _ListBox:
+    def __init__(self):
+        self.items: List[Any] = []
+
+
+class _StringBuilderBox:
+    def __init__(self, initial: str = ""):
+        self.buf: List[str] = [initial] if initial else []
+
+    def value(self) -> str:
+        return "".join(self.buf)
+
+
 class JavaSubsetTracer:
     def __init__(self, source: str, test_overrides: Optional[Dict[str, Any]] = None):
         self.source = source
@@ -866,10 +1068,12 @@ class JavaSubsetTracer:
         self.test_overrides = test_overrides or {}
         self.scopes: List[Dict[str, Any]] = [{}]
         self.types: Dict[str, str] = {}
+        self.methods: Dict[str, MethodDef] = {}
         self.stdout_buf: List[str] = []
         self.steps: List[Dict[str, Any]] = []
         self.active_pointer: Optional[Tuple[str, int]] = None
         self.override_applied = False
+        self.call_depth = 0
 
     def _push_scope(self):
         self.scopes.append({})
@@ -895,6 +1099,18 @@ class JavaSubsetTracer:
                 elif isinstance(v, _QueueBox):
                     flat[k] = list(v.items)
                     ds_kinds[k] = "queue"
+                elif isinstance(v, _MapBox):
+                    flat[k] = [f"{mk} → {mv}" for mk, mv in v.items.items()]
+                    ds_kinds[k] = "hashmap"
+                elif isinstance(v, _SetBox):
+                    flat[k] = list(v.items)
+                    ds_kinds[k] = "hashset"
+                elif isinstance(v, _ListBox):
+                    flat[k] = copy.deepcopy(v.items)
+                    ds_kinds[k] = "array"
+                elif isinstance(v, _StringBuilderBox):
+                    flat[k] = v.value()
+                    ds_kinds[k] = "StringBuilder"
                 elif isinstance(v, list):
                     flat[k] = copy.deepcopy(v)
                     ds_kinds[k] = "array"
@@ -902,6 +1118,37 @@ class JavaSubsetTracer:
                     flat[k] = v
                     ds_kinds[k] = self.types.get(k, type(v).__name__)
         return flat, ds_kinds
+
+    def _build_active_pointers(self, snap: Dict[str, Any], ds_kinds: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
+        sequences = [
+            (k, v)
+            for k, v in snap.items()
+            if isinstance(v, list) and ds_kinds.get(k) == "array"
+        ]
+        if not sequences:
+            sequences = [
+                (k, list(v))
+                for k, v in snap.items()
+                if isinstance(v, str) and ds_kinds.get(k) in ("String", "str") and len(v) >= 2
+            ]
+        if not sequences:
+            return {}
+        primary_name, primary_seq = sequences[0]
+        ptrs: Dict[str, Dict[str, Any]] = {}
+        for k, v in snap.items():
+            if isinstance(v, bool) or not isinstance(v, int):
+                continue
+            if k in POINTER_VAR_NAMES or k.endswith(("Idx", "Index", "Ptr")):
+                in_bounds = 0 <= v < len(primary_seq)
+                ptrs[k] = {
+                    "name": k,
+                    "index": v,
+                    "target": primary_name,
+                    "length": len(primary_seq),
+                    "inBounds": in_bounds,
+                    "element": primary_seq[v] if in_bounds else None,
+                }
+        return ptrs
 
     def _emit(
         self,
@@ -927,6 +1174,10 @@ class JavaSubsetTracer:
         snap, ds_kinds = self._snapshot()
         ptr_n = pointer_name if pointer_name is not None else (self.active_pointer[0] if self.active_pointer else None)
         ptr_i = pointer_index if pointer_index is not None else (self.active_pointer[1] if self.active_pointer else None)
+        merged_extra = dict(extra or {})
+        active_ptrs = self._build_active_pointers(snap, ds_kinds)
+        if active_ptrs and "activePointers" not in merged_extra:
+            merged_extra["activePointers"] = active_ptrs
         step_obj: Dict[str, Any] = {
             "step": len(self.steps) + 1,
             "line": line,
@@ -944,7 +1195,7 @@ class JavaSubsetTracer:
             "visualType": visual_type,
             "teacherEmotion": emotion,
             "stdoutSoFar": "".join(self.stdout_buf),
-            "extra": extra or {},
+            "extra": merged_extra,
         }
         self.steps.append(step_obj)
 
@@ -962,6 +1213,7 @@ class JavaSubsetTracer:
             tokens = tokenize(self.source)
             parser = Parser(tokens)
             stmts = parser.parse_program()
+            self.methods = parser.methods
         except JavaSyntaxError as exc:
             issues.insert(0, {
                 "category": "CONFIRMED_COMPILER_ERROR",
@@ -985,6 +1237,8 @@ class JavaSubsetTracer:
         try:
             for s in stmts:
                 self._exec_stmt(s)
+        except _ReturnSignal:
+            pass
         except JavaRuntimeError as exc:
             issues.append({
                 "category": "CONFIRMED_RUNTIME_ERROR",
@@ -1035,6 +1289,16 @@ class JavaSubsetTracer:
                 self._pop_scope()
             return
 
+        if isinstance(stmt, VarDeclList):
+            for decl in stmt.decls:
+                self._exec_stmt(decl)
+            return
+
+        if isinstance(stmt, StmtList):
+            for sub in stmt.stmts:
+                self._exec_stmt(sub)
+            return
+
         if isinstance(stmt, VarDecl):
             if stmt.name in self.scopes[-1]:
                 raise JavaRuntimeError("CompilationError", f"Variable '{stmt.name}' is already declared in this scope", stmt.line)
@@ -1048,15 +1312,42 @@ class JavaSubsetTracer:
 
             self.scopes[-1][stmt.name] = val
             self.types[stmt.name] = f"{stmt.var_type}[]" if stmt.is_array else stmt.var_type
+            if isinstance(val, int) and not isinstance(val, bool) and stmt.name in POINTER_VAR_NAMES:
+                self.active_pointer = (stmt.name, val)
 
             if isinstance(val, _StackBox):
                 self._emit(stmt.line, "STACK_INITIALIZED", f"{stmt.var_type} {stmt.name} = new Stack<>()", "[]", target_name=stmt.name, changed_vars=[stmt.name], visual_type="stack", emotion="happy")
             elif isinstance(val, _QueueBox):
                 self._emit(stmt.line, "QUEUE_INITIALIZED", f"{stmt.var_type} {stmt.name} = new LinkedList<>()", "[]", target_name=stmt.name, changed_vars=[stmt.name], visual_type="queue", emotion="happy")
+            elif isinstance(val, _MapBox):
+                self._emit(stmt.line, "HASHMAP_INITIALIZED", f"{stmt.var_type} {stmt.name} = new HashMap<>()", "{}", target_name=stmt.name, changed_vars=[stmt.name], visual_type="hashmap", emotion="happy")
+            elif isinstance(val, _SetBox):
+                self._emit(stmt.line, "HASHSET_INITIALIZED", f"{stmt.var_type} {stmt.name} = new HashSet<>()", "[]", target_name=stmt.name, changed_vars=[stmt.name], visual_type="hashset", emotion="happy")
+            elif isinstance(val, _ListBox):
+                self._emit(stmt.line, "ARRAY_INITIALIZED", f"{stmt.var_type} {stmt.name} = new ArrayList<>()", "[]", target_name=stmt.name, changed_vars=[stmt.name], visual_type="array", emotion="happy")
+            elif isinstance(val, _StringBuilderBox):
+                self._emit(stmt.line, "VARIABLE_INITIALIZED", f"{stmt.var_type} {stmt.name} = new StringBuilder()", f'"{val.value()}"', target_name=stmt.name, changed_vars=[stmt.name], visual_type="variable", emotion="explaining")
             elif isinstance(val, list):
                 self._emit(stmt.line, "ARRAY_INITIALIZED", f"{stmt.var_type}[] {stmt.name} = {val}", str(val), target_name=stmt.name, changed_vars=[stmt.name], visual_type="array", emotion="happy")
             else:
-                self._emit(stmt.line, "VARIABLE_INITIALIZED", f"{stmt.var_type} {stmt.name} = {val}", str(val), target_name=stmt.name, changed_vars=[stmt.name], visual_type="variable", emotion="explaining")
+                init_expr_str = fmt_expr(stmt.init) if stmt.init is not None else str(val)
+                extra_init: Dict[str, Any] = {}
+                if stmt.init is not None and not isinstance(stmt.init, Literal):
+                    bd = self._build_expr_breakdown(stmt.name, stmt.init, val)
+                    if bd:
+                        extra_init["breakdown"] = bd
+                eval_display = extra_init["breakdown"]["formula"] if extra_init.get("breakdown", {}).get("formula") else str(val)
+                self._emit(
+                    stmt.line,
+                    "VARIABLE_INITIALIZED",
+                    f"{stmt.var_type} {stmt.name} = {init_expr_str}",
+                    eval_display,
+                    target_name=stmt.name,
+                    changed_vars=[stmt.name],
+                    visual_type="variable",
+                    emotion="explaining",
+                    extra=extra_init,
+                )
             return
 
         if isinstance(stmt, Assign):
@@ -1091,16 +1382,47 @@ class JavaSubsetTracer:
                 old_val = scope[stmt.target]
                 new_val = self._apply_assign_op(stmt.op, old_val, rhs, stmt.line)
                 scope[stmt.target] = new_val
+                breakdown: Dict[str, Any] = {
+                    "target": stmt.target,
+                    "oldValue": old_val,
+                    "rhsExpr": fmt_expr(stmt.value),
+                    "rhsValue": rhs,
+                    "newValue": new_val,
+                    "assignOp": stmt.op,
+                }
+                if stmt.op in ("+=", "-=", "*=", "/=", "%="):
+                    op_sym = stmt.op[0]
+                    breakdown["leftLabel"] = stmt.target
+                    breakdown["leftVal"] = old_val
+                    breakdown["opSymbol"] = op_sym
+                    breakdown["rightLabel"] = fmt_expr(stmt.value)
+                    breakdown["rightVal"] = rhs
+                    breakdown["formula"] = f"{old_val} {op_sym} {rhs} = {new_val}"
+                elif isinstance(stmt.value, BinaryExpr):
+                    try:
+                        lv = self._eval_expr(stmt.value.left)
+                        rv = self._eval_expr(stmt.value.right)
+                        breakdown["leftLabel"] = fmt_expr(stmt.value.left)
+                        breakdown["leftVal"] = lv
+                        breakdown["opSymbol"] = stmt.value.op
+                        breakdown["rightLabel"] = fmt_expr(stmt.value.right)
+                        breakdown["rightVal"] = rv
+                        breakdown["formula"] = f"{lv} {stmt.value.op} {rv} = {new_val}"
+                    except Exception:
+                        breakdown["formula"] = f"{old_val} → {new_val}"
+                else:
+                    breakdown["formula"] = f"{old_val} → {new_val}"
+
                 self._emit(
                     stmt.line,
                     "VARIABLE_UPDATED",
                     f"{stmt.target} {stmt.op} {fmt_expr(stmt.value)}",
-                    f"{old_val} → {new_val}",
+                    breakdown["formula"],
                     target_name=stmt.target,
                     changed_vars=[stmt.target],
                     visual_type="variable",
                     emotion="celebrating" if stmt.target in ("max", "min", "sum", "foundIndex", "result") else "explaining",
-                    extra={"oldValue": old_val, "newValue": new_val},
+                    extra={"oldValue": old_val, "newValue": new_val, "breakdown": breakdown},
                 )
             return
 
@@ -1111,25 +1433,43 @@ class JavaSubsetTracer:
             old_val = scope[stmt.target]
             new_val = old_val + 1 if stmt.op == "++" else old_val - 1
             scope[stmt.target] = new_val
-            if stmt.target in ("i", "j", "idx", "left", "right"):
+            if stmt.target in POINTER_VAR_NAMES:
                 self.active_pointer = (stmt.target, int(new_val))
+            op_sym = "+" if stmt.op == "++" else "-"
+            breakdown = {
+                "target": stmt.target,
+                "oldValue": old_val,
+                "rhsExpr": f"{stmt.target} {op_sym} 1",
+                "rhsValue": 1,
+                "newValue": new_val,
+                "assignOp": "=",
+                "leftLabel": stmt.target,
+                "leftVal": old_val,
+                "opSymbol": op_sym,
+                "rightLabel": "1",
+                "rightVal": 1,
+                "formula": f"{old_val} {op_sym} 1 = {new_val}",
+                "originNote": self._pointer_destination_note(stmt.target, new_val),
+            }
             self._emit(
                 stmt.line,
                 "VARIABLE_UPDATED",
                 f"{stmt.target}{stmt.op}",
                 f"{old_val} → {new_val}",
-                pointer_name=stmt.target if stmt.target in ("i", "j", "idx") else None,
-                pointer_index=int(new_val) if stmt.target in ("i", "j", "idx") else None,
+                pointer_name=stmt.target if stmt.target in POINTER_VAR_NAMES else None,
+                pointer_index=int(new_val) if stmt.target in POINTER_VAR_NAMES else None,
                 target_name=stmt.target,
                 changed_vars=[stmt.target],
                 visual_type="loop",
                 emotion="explaining",
+                extra={"oldValue": old_val, "newValue": new_val, "breakdown": breakdown},
             )
             return
 
         if isinstance(stmt, IfStmt):
             cond_val = bool(self._eval_expr(stmt.cond))
             detail = self._describe_comparison(stmt.cond)
+            decision_analysis = self._build_decision_analysis(stmt, cond_val, detail)
             self._emit(
                 stmt.line,
                 "CONDITION_EVALUATED",
@@ -1138,7 +1478,7 @@ class JavaSubsetTracer:
                 condition_result=cond_val,
                 visual_type="condition",
                 emotion="happy" if cond_val else "thinking",
-                extra={"detail": detail},
+                extra={"detail": detail, "decisionAnalysis": decision_analysis},
             )
             if cond_val:
                 self._exec_stmt(stmt.then_branch)
@@ -1151,17 +1491,25 @@ class JavaSubsetTracer:
             try:
                 if stmt.init is not None:
                     self._exec_stmt(stmt.init)
-                    if isinstance(stmt.init, VarDecl) and stmt.init.name in ("i", "j", "idx"):
-                        init_val = self.scopes[-1].get(stmt.init.name)
-                        if isinstance(init_val, int):
-                            self.active_pointer = (stmt.init.name, init_val)
                 iteration = 0
+                header_str = (
+                    f"for ({fmt_stmt_summary(stmt.init)}; {fmt_expr(stmt.cond)}; {fmt_stmt_summary(stmt.update)})"
+                )
                 while True:
                     if stmt.cond is not None:
                         cond_val = bool(self._eval_expr(stmt.cond))
                         detail = self._describe_comparison(stmt.cond)
-                        # Update active pointer from loop index if present
                         ptr_n, ptr_i = self._guess_pointer()
+                        loop_analysis = self._build_loop_analysis(
+                            loop_type="for",
+                            header=header_str,
+                            cond_expr=stmt.cond,
+                            cond_val=cond_val,
+                            detail=detail,
+                            iteration=iteration,
+                            init_stmt=stmt.init,
+                            update_stmt=stmt.update,
+                        )
                         self._emit(
                             stmt.line,
                             "LOOP_ITERATION_START" if cond_val else "LOOP_COMPLETED",
@@ -1172,7 +1520,7 @@ class JavaSubsetTracer:
                             condition_result=cond_val,
                             visual_type="loop",
                             emotion="explaining" if cond_val else "happy",
-                            extra={"iteration": iteration, "detail": detail},
+                            extra={"iteration": iteration, "detail": detail, "loopAnalysis": loop_analysis},
                         )
                         if not cond_val:
                             break
@@ -1196,10 +1544,22 @@ class JavaSubsetTracer:
                 raise JavaRuntimeError("TypeError", "Enhanced for-loop requires an array or string", stmt.line)
             self._push_scope()
             try:
+                total_len = len(seq)
+                iter_label = fmt_expr(stmt.iterable)
                 for idx, item in enumerate(seq):
                     self.scopes[-1][stmt.var_name] = item
                     self.types[stmt.var_name] = stmt.var_type
                     self.active_pointer = (stmt.var_name, idx)
+                    loop_analysis = {
+                        "loopType": "for-each",
+                        "header": f"for ({stmt.var_type} {stmt.var_name} : {iter_label})",
+                        "conditionExpr": f"index {idx} < {total_len}",
+                        "conditionEvaluated": f"{idx} < {total_len} → TRUE ({stmt.var_name} = {item})",
+                        "passNumber": idx + 1,
+                        "totalExpected": total_len,
+                        "boundsSummary": f"Visits every element in {iter_label} from index 0 to {max(0, total_len - 1)} ({total_len} total items). Currently on item #{idx + 1} ({item}).",
+                        "whatHappensNow": f"Assigns {stmt.var_name} = {item} and executes loop body.",
+                    }
                     self._emit(
                         stmt.line,
                         "LOOP_ITERATION_START",
@@ -1211,6 +1571,7 @@ class JavaSubsetTracer:
                         changed_vars=[stmt.var_name],
                         visual_type="loop",
                         emotion="explaining",
+                        extra={"iteration": idx, "loopAnalysis": loop_analysis},
                     )
                     try:
                         self._exec_stmt(stmt.body)
@@ -1224,24 +1585,37 @@ class JavaSubsetTracer:
 
         if isinstance(stmt, WhileStmt):
             iteration = 0
+            header_str = f"while ({fmt_expr(stmt.cond)})"
             while True:
                 cond_val = bool(self._eval_expr(stmt.cond))
                 detail = self._describe_comparison(stmt.cond)
+                ptr_n, ptr_i = self._guess_pointer()
+                loop_analysis = self._build_loop_analysis(
+                    loop_type="while",
+                    header=header_str,
+                    cond_expr=stmt.cond,
+                    cond_val=cond_val,
+                    detail=detail,
+                    iteration=iteration,
+                )
                 self._emit(
                     stmt.line,
                     "LOOP_ITERATION_START" if cond_val else "LOOP_COMPLETED",
                     fmt_expr(stmt.cond),
                     f"{detail} → {'TRUE' if cond_val else 'FALSE'}",
+                    pointer_name=ptr_n,
+                    pointer_index=ptr_i,
                     condition_result=cond_val,
                     visual_type="loop",
                     emotion="explaining" if cond_val else "happy",
-                    extra={"iteration": iteration, "detail": detail},
+                    extra={"iteration": iteration, "detail": detail, "loopAnalysis": loop_analysis},
                 )
                 if not cond_val:
                     break
                 try:
                     self._exec_stmt(stmt.body)
                 except _BreakSignal:
+                    self._emit(stmt.line, "LOOP_COMPLETED", "break", "Exited while loop early", visual_type="loop", emotion="surprised")
                     break
                 except _ContinueSignal:
                     pass
@@ -1259,20 +1633,268 @@ class JavaSubsetTracer:
             self._eval_expr(stmt.expr)
 
     def _guess_pointer(self) -> Tuple[Optional[str], Optional[int]]:
-        for name in ("i", "j", "idx", "left", "right"):
+        for name in ("i", "j", "idx", "left", "right", "low", "high", "mid", "slow", "fast", "start", "end", "read", "write"):
             scope = self._lookup_scope(name)
-            if scope is not None and isinstance(scope[name], int):
+            if scope is not None and isinstance(scope[name], int) and not isinstance(scope[name], bool):
                 return name, scope[name]
         return None, None
 
+    def _safe_eval_pure(self, expr: Optional[Expr]) -> Tuple[bool, Any]:
+        if expr is None:
+            return False, None
+        if isinstance(expr, IncDecExpr):
+            return False, None
+        if isinstance(expr, Literal):
+            return True, expr.value
+        if isinstance(expr, VarRef):
+            scope = self._lookup_scope(expr.name)
+            if scope is not None:
+                return True, scope[expr.name]
+            if expr.name in ("System", "Math", "Integer", "Arrays", "Character"):
+                return True, ("__CLASS__", expr.name)
+            return False, None
+        if isinstance(expr, ArrayAccess):
+            ok_idx, idx = self._safe_eval_pure(expr.index)
+            scope = self._lookup_scope(expr.name)
+            if ok_idx and scope is not None and isinstance(scope[expr.name], list) and isinstance(idx, int):
+                arr = scope[expr.name]
+                if 0 <= idx < len(arr):
+                    return True, arr[idx]
+            return False, None
+        if isinstance(expr, FieldAccess):
+            ok_obj, obj = self._safe_eval_pure(expr.obj)
+            if not ok_obj:
+                return False, None
+            if obj == ("__CLASS__", "Integer") and expr.field_name == "MIN_VALUE":
+                return True, -2147483648
+            if obj == ("__CLASS__", "Integer") and expr.field_name == "MAX_VALUE":
+                return True, 2147483647
+            if isinstance(obj, (list, _ListBox)) and expr.field_name == "length":
+                return True, len(obj.items if isinstance(obj, _ListBox) else obj)
+            return False, None
+        if isinstance(expr, MethodCall):
+            if expr.receiver is not None and expr.name in ("length", "size", "charAt"):
+                ok_rec, rec = self._safe_eval_pure(expr.receiver)
+                if not ok_rec:
+                    return False, None
+                if expr.name == "length" and isinstance(rec, str):
+                    return True, len(rec)
+                if expr.name == "size" and hasattr(rec, "items"):
+                    return True, len(rec.items)
+                if expr.name == "charAt" and isinstance(rec, str) and len(expr.args) == 1:
+                    ok_a, a = self._safe_eval_pure(expr.args[0])
+                    if ok_a and isinstance(a, int) and 0 <= a < len(rec):
+                        return True, rec[a]
+            return False, None
+        if isinstance(expr, UnaryExpr):
+            ok_o, v = self._safe_eval_pure(expr.operand)
+            if not ok_o:
+                return False, None
+            if expr.op == "!":
+                return True, not bool(v)
+            if expr.op == "-":
+                return True, -v
+            if expr.op == "+":
+                return True, +v
+        if isinstance(expr, BinaryExpr):
+            ok_l, l = self._safe_eval_pure(expr.left)
+            ok_r, r = self._safe_eval_pure(expr.right)
+            if not (ok_l and ok_r):
+                return False, None
+            try:
+                if expr.op == "+":
+                    return True, (str(l) + str(r)) if (isinstance(l, str) or isinstance(r, str)) else (l + r)
+                if expr.op == "-":
+                    if isinstance(l, str) and isinstance(r, str) and len(l) == 1 and len(r) == 1:
+                        return True, ord(l) - ord(r)
+                    return True, l - r
+                if expr.op == "*":
+                    return True, l * r
+                if expr.op == "/" and r != 0:
+                    return True, int(l / r) if isinstance(l, int) and isinstance(r, int) else l / r
+                if expr.op == "%" and r != 0:
+                    return True, l % r
+                if expr.op == "<":
+                    return True, l < r
+                if expr.op == "<=":
+                    return True, l <= r
+                if expr.op == ">":
+                    return True, l > r
+                if expr.op == ">=":
+                    return True, l >= r
+                if expr.op == "==":
+                    return True, l == r
+                if expr.op == "!=":
+                    return True, l != r
+                if expr.op == "&&":
+                    return True, bool(l) and bool(r)
+                if expr.op == "||":
+                    return True, bool(l) or bool(r)
+            except Exception:
+                return False, None
+        return False, None
+
+    def _substitute_expr_values(self, expr: Optional[Expr]) -> str:
+        if expr is None:
+            return ""
+        if isinstance(expr, Literal):
+            return fmt_expr(expr)
+        if isinstance(expr, VarRef):
+            ok, val = self._safe_eval_pure(expr)
+            return f"{expr.name} ({val})" if ok and not isinstance(val, (tuple, list)) else expr.name
+        if isinstance(expr, ArrayAccess):
+            ok_i, iv = self._safe_eval_pure(expr.index)
+            ok_v, ev = self._safe_eval_pure(expr)
+            idx_s = str(iv) if ok_i else fmt_expr(expr.index)
+            return f"{expr.name}[{idx_s}] ({ev})" if ok_v else f"{expr.name}[{idx_s}]"
+        if isinstance(expr, FieldAccess):
+            ok, val = self._safe_eval_pure(expr)
+            return f"{fmt_expr(expr)} ({val})" if ok else fmt_expr(expr)
+        if isinstance(expr, MethodCall):
+            ok, val = self._safe_eval_pure(expr)
+            return f"{fmt_expr(expr)} ({val})" if ok else fmt_expr(expr)
+        if isinstance(expr, BinaryExpr):
+            return f"{self._substitute_expr_values(expr.left)} {expr.op} {self._substitute_expr_values(expr.right)}"
+        if isinstance(expr, UnaryExpr):
+            return f"{expr.op}{self._substitute_expr_values(expr.operand)}"
+        return fmt_expr(expr)
+
+    def _pointer_destination_note(self, var_name: str, val: Any) -> Optional[str]:
+        if isinstance(val, bool) or not isinstance(val, int) or var_name not in POINTER_VAR_NAMES:
+            return None
+        snap, ds_kinds = self._snapshot()
+        for k, v in snap.items():
+            if isinstance(v, list) and ds_kinds.get(k) == "array":
+                if 0 <= val < len(v):
+                    pos_label = "first element" if val == 0 else ("last element" if val == len(v) - 1 else f"index {val}")
+                    return f"Points to {k}[{val}] = {v[val]} ({pos_label} of length {len(v)})."
+                return f"Index {val} is outside {k}[0..{max(0, len(v) - 1)}] (length {len(v)})."
+            if isinstance(v, str) and ds_kinds.get(k) in ("String", "str") and len(v) >= 2:
+                if 0 <= val < len(v):
+                    return f"Points to {k}.charAt({val}) = '{v[val]}' (length {len(v)})."
+        return None
+
+    def _build_expr_breakdown(self, target: str, expr: Expr, new_val: Any) -> Optional[Dict[str, Any]]:
+        rhs_str = fmt_expr(expr)
+        origin_note = self._pointer_destination_note(target, new_val)
+        bd: Dict[str, Any] = {
+            "target": target,
+            "rhsExpr": rhs_str,
+            "rhsValue": new_val,
+            "newValue": new_val,
+            "assignOp": "=",
+            "substituted": self._substitute_expr_values(expr),
+            "originNote": origin_note,
+        }
+        if isinstance(expr, BinaryExpr):
+            ok_l, lv = self._safe_eval_pure(expr.left)
+            ok_r, rv = self._safe_eval_pure(expr.right)
+            if ok_l and ok_r:
+                bd["leftLabel"] = fmt_expr(expr.left)
+                bd["leftVal"] = lv
+                bd["opSymbol"] = expr.op
+                bd["rightLabel"] = fmt_expr(expr.right)
+                bd["rightVal"] = rv
+                bd["formula"] = f"{lv} {expr.op} {rv} = {new_val}"
+                if expr.op == "-" and fmt_expr(expr.right) == "1" and target in POINTER_VAR_NAMES:
+                    bd["originNote"] = (
+                        f"{fmt_expr(expr.left)} = {lv}; subtracting 1 converts length to 0-based last index ({lv} - 1 = {new_val})."
+                        + (f" {origin_note}" if origin_note else "")
+                    )
+                return bd
+        if isinstance(expr, FieldAccess) and expr.field_name == "length":
+            bd["formula"] = f"{rhs_str} = {new_val}"
+            bd["originNote"] = f"Reads total number of boxes in {fmt_expr(expr.obj)} ({new_val} elements, indexed 0 to {max(0, int(new_val) - 1)})."
+            return bd
+        if isinstance(expr, (ArrayAccess, MethodCall, VarRef)):
+            bd["formula"] = f"{bd['substituted']} = {new_val}" if not isinstance(new_val, (list, dict)) else str(new_val)
+            return bd
+        return bd
+
+    def _build_loop_analysis(
+        self,
+        loop_type: str,
+        header: str,
+        cond_expr: Optional[Expr],
+        cond_val: bool,
+        detail: str,
+        iteration: int,
+        init_stmt: Optional[Stmt] = None,
+        update_stmt: Optional[Stmt] = None,
+    ) -> Dict[str, Any]:
+        cond_str = fmt_expr(cond_expr)
+        substituted = self._substitute_expr_values(cond_expr)
+        bounds_summary = f"Repeats while '{cond_str}' is TRUE."
+        total_expected: Optional[int] = None
+
+        if isinstance(cond_expr, BinaryExpr) and cond_expr.op in ("<", "<="):
+            ok_l, lv = self._safe_eval_pure(cond_expr.left)
+            ok_r, rv = self._safe_eval_pure(cond_expr.right)
+            l_name = fmt_expr(cond_expr.left)
+            r_name = fmt_expr(cond_expr.right)
+            if ok_l and ok_r and isinstance(lv, int) and isinstance(rv, int):
+                last_valid = rv - 1 if cond_expr.op == "<" else rv
+                if loop_type == "for" and init_stmt is not None:
+                    start_desc = fmt_stmt_summary(init_stmt)
+                    if isinstance(init_stmt, VarDecl) and init_stmt.name == l_name:
+                        total_expected = max(0, (rv - 0 if cond_expr.op == "<" else rv + 1))
+                    bounds_summary = (
+                        f"Starts at {start_desc}, runs while {l_name} {cond_expr.op} {r_name} ({rv}) "
+                        f"→ valid range up to {last_valid}. Currently pass #{iteration + 1} ({l_name} = {lv})."
+                    )
+                else:
+                    bounds_summary = (
+                        f"Two-side guard: continues while {l_name} ({lv}) {cond_expr.op} {r_name} ({rv}). "
+                        f"Stops automatically when {l_name} meets or crosses {r_name} ({l_name} {'>=' if cond_expr.op == '<' else '>'} {r_name})."
+                    )
+        elif isinstance(cond_expr, BinaryExpr) and cond_expr.op in (">", ">="):
+            ok_l, lv = self._safe_eval_pure(cond_expr.left)
+            ok_r, rv = self._safe_eval_pure(cond_expr.right)
+            bounds_summary = (
+                f"Countdown guard: continues while {fmt_expr(cond_expr.left)} ({lv}) {cond_expr.op} {fmt_expr(cond_expr.right)} ({rv}), "
+                f"stopping once it drops past {rv}."
+            )
+
+        what_now = (
+            f"Condition ({substituted}) is TRUE → entering loop body for pass #{iteration + 1}."
+            if cond_val
+            else f"Condition ({substituted}) is FALSE → loop finishes after {iteration} pass(es) and jumps to the line after '}}'."
+        )
+        return {
+            "loopType": loop_type,
+            "header": header,
+            "conditionExpr": cond_str,
+            "substituted": substituted,
+            "conditionEvaluated": f"{detail} → {'TRUE' if cond_val else 'FALSE'}",
+            "passNumber": iteration + 1 if cond_val else iteration,
+            "totalExpected": total_expected,
+            "boundsSummary": bounds_summary,
+            "whatHappensNow": what_now,
+        }
+
+    def _build_decision_analysis(self, stmt: IfStmt, cond_val: bool, detail: str) -> Dict[str, Any]:
+        substituted = self._substitute_expr_values(stmt.cond)
+        true_action = fmt_stmt_summary(stmt.then_branch) or "Run if-block"
+        false_action = (
+            fmt_stmt_summary(stmt.else_branch)
+            if stmt.else_branch is not None
+            else "Skip if-block and keep current variable values unchanged"
+        )
+        return {
+            "conditionExpr": fmt_expr(stmt.cond),
+            "substituted": substituted,
+            "evaluated": f"{detail} → {'TRUE' if cond_val else 'FALSE'}",
+            "branchTaken": "THEN" if cond_val else ("ELSE" if stmt.else_branch is not None else "SKIP"),
+            "trueAction": true_action,
+            "falseAction": false_action,
+        }
+
     def _describe_comparison(self, expr: Expr) -> str:
         if isinstance(expr, BinaryExpr):
-            try:
-                lv = self._eval_expr(expr.left)
-                rv = self._eval_expr(expr.right)
+            ok_l, lv = self._safe_eval_pure(expr.left)
+            ok_r, rv = self._safe_eval_pure(expr.right)
+            if ok_l and ok_r:
                 return f"{lv} {expr.op} {rv}"
-            except Exception:
-                return fmt_expr(expr)
         return fmt_expr(expr)
 
     def _apply_assign_op(self, op: str, old: Any, rhs: Any, line: int) -> Any:
@@ -1312,20 +1934,44 @@ class JavaSubsetTracer:
                 return _StackBox()
             if expr.class_name in ("LinkedList", "ArrayDeque", "Queue"):
                 return _QueueBox()
+            if expr.class_name in ("HashMap", "Map"):
+                return _MapBox()
+            if expr.class_name in ("HashSet", "Set"):
+                return _SetBox()
+            if expr.class_name in ("ArrayList", "List"):
+                return _ListBox()
+            if expr.class_name == "StringBuilder":
+                init_s = str(self._eval_expr(expr.args[0])) if expr.args else ""
+                return _StringBuilderBox(init_s)
             raise JavaRuntimeError("UnsupportedType", f"Class '{expr.class_name}' is supported in Docker/JDK execution mode.", expr.line)
         if isinstance(expr, VarRef):
             scope = self._lookup_scope(expr.name)
             if scope is not None:
                 return scope[expr.name]
-            # Handle System.out / Math / Integer pseudo-namespaces
-            if expr.name in ("System", "Math", "Integer"):
+            # Handle System.out / Math / Integer / Arrays / Character pseudo-namespaces
+            if expr.name in ("System", "Math", "Integer", "Arrays", "Character"):
                 return ("__CLASS__", expr.name)
             raise JavaRuntimeError("CompilationError", f"Cannot find symbol '{expr.name}'", expr.line)
+        if isinstance(expr, TernaryExpr):
+            cond_v = bool(self._eval_expr(expr.cond))
+            return self._eval_expr(expr.true_expr if cond_v else expr.false_expr)
+        if isinstance(expr, IncDecExpr):
+            scope = self._lookup_scope(expr.target)
+            if scope is None:
+                raise JavaRuntimeError("CompilationError", f"Cannot find symbol '{expr.target}'", expr.line)
+            old_val = scope[expr.target]
+            new_val = old_val + 1 if expr.op == "++" else old_val - 1
+            scope[expr.target] = new_val
+            if expr.target in POINTER_VAR_NAMES:
+                self.active_pointer = (expr.target, int(new_val))
+            return new_val if expr.prefix else old_val
         if isinstance(expr, ArrayAccess):
             scope = self._lookup_scope(expr.name)
             if scope is None:
                 raise JavaRuntimeError("CompilationError", f"Cannot find array '{expr.name}'", expr.line)
             arr = scope[expr.name]
+            if isinstance(arr, _ListBox):
+                arr = arr.items
             idx = self._eval_expr(expr.index)
             if not isinstance(idx, int):
                 raise JavaRuntimeError("TypeError", "Array index must be an integer", expr.line)
@@ -1360,9 +2006,19 @@ class JavaSubsetTracer:
             r = self._eval_expr(expr.right)
             if expr.op == "+":
                 if isinstance(l, str) or isinstance(r, str):
-                    return str(l) + str(r)
+                    def _jstr(x: Any) -> str:
+                        if x is True:
+                            return "true"
+                        if x is False:
+                            return "false"
+                        if x is None:
+                            return "null"
+                        return str(x)
+                    return _jstr(l) + _jstr(r)
                 return l + r
             if expr.op == "-":
+                if isinstance(l, str) and isinstance(r, str) and len(l) == 1 and len(r) == 1:
+                    return ord(l) - ord(r)
                 return l - r
             if expr.op == "*":
                 return l * r
@@ -1387,10 +2043,58 @@ class JavaSubsetTracer:
             if expr.op == "!=":
                 return l != r
         if isinstance(expr, MethodCall):
+            if expr.receiver is None and expr.name in self.methods:
+                mdef = self.methods[expr.name]
+                if self.call_depth >= 40:
+                    raise JavaRuntimeError("StackOverflowError", f"Recursion depth exceeded calling '{expr.name}()'", expr.line)
+                args = [self._eval_expr(a) for a in expr.args]
+                self.call_depth += 1
+                self._push_scope()
+                try:
+                    for idx_p, (p_type, p_name) in enumerate(mdef.params):
+                        self.scopes[-1][p_name] = args[idx_p] if idx_p < len(args) else None
+                        self.types[p_name] = p_type
+                    self._emit(
+                        expr.line,
+                        "METHOD_CALLED",
+                        f"{expr.name}({', '.join(str(a) for a in args)})",
+                        "Entering method",
+                        target_name=expr.name,
+                        visual_type="story",
+                        emotion="explaining",
+                    )
+                    try:
+                        for s in mdef.body.stmts:
+                            self._exec_stmt(s)
+                        return None
+                    except _ReturnSignal as ret:
+                        self._emit(
+                            expr.line,
+                            "METHOD_RETURNED",
+                            f"return {ret.value}",
+                            str(ret.value),
+                            target_name=expr.name,
+                            visual_type="story",
+                            emotion="celebrating",
+                        )
+                        return ret.value
+                finally:
+                    self._pop_scope()
+                    self.call_depth -= 1
+
             rec = self._eval_expr(expr.receiver) if expr.receiver else None
             args = [self._eval_expr(a) for a in expr.args]
             if rec == ("__SYSTEM_OUT__",):
-                text = "" if not args else str(args[0])
+                if not args:
+                    text = ""
+                elif args[0] is True:
+                    text = "true"
+                elif args[0] is False:
+                    text = "false"
+                elif args[0] is None:
+                    text = "null"
+                else:
+                    text = str(args[0])
                 if expr.name == "println":
                     self._append_output(text + "\n", expr.line)
                 elif expr.name == "print":
@@ -1412,6 +2116,45 @@ class JavaSubsetTracer:
                     return min(args[0], args[1])
                 if expr.name == "abs":
                     return abs(args[0])
+                if expr.name == "pow":
+                    return args[0] ** args[1]
+                if expr.name == "sqrt":
+                    return args[0] ** 0.5
+            if rec == ("__CLASS__", "Integer"):
+                if expr.name == "parseInt":
+                    return int(str(args[0]).strip())
+                if expr.name == "toString":
+                    return str(args[0])
+            if rec == ("__CLASS__", "Character"):
+                ch = str(args[0])
+                if expr.name == "isDigit":
+                    return ch.isdigit()
+                if expr.name == "isLetter":
+                    return ch.isalpha()
+                if expr.name == "isLetterOrDigit":
+                    return ch.isalnum()
+                if expr.name == "toLowerCase":
+                    return ch.lower()
+                if expr.name == "toUpperCase":
+                    return ch.upper()
+            if rec == ("__CLASS__", "Arrays"):
+                if expr.name == "sort" and isinstance(args[0], list):
+                    target = expr.args[0].name if isinstance(expr.args[0], VarRef) else "arr"
+                    old_arr = list(args[0])
+                    args[0].sort()
+                    self._emit(
+                        expr.line,
+                        "ARRAY_UPDATED",
+                        f"Arrays.sort({target})",
+                        f"{old_arr} → {args[0]}",
+                        target_name=target,
+                        changed_vars=[target],
+                        visual_type="array",
+                        emotion="celebrating",
+                    )
+                    return None
+                if expr.name == "toString" and isinstance(args[0], list):
+                    return "[" + ", ".join(str(x) for x in args[0]) + "]"
             if isinstance(rec, str):
                 if expr.name == "length":
                     return len(rec)
@@ -1420,12 +2163,109 @@ class JavaSubsetTracer:
                     if idx < 0 or idx >= len(rec):
                         raise JavaRuntimeError("StringIndexOutOfBoundsException", f"String index out of range: {idx}", expr.line)
                     return rec[idx]
+                if expr.name == "substring":
+                    return rec[int(args[0]):] if len(args) == 1 else rec[int(args[0]):int(args[1])]
+                if expr.name == "indexOf":
+                    return rec.find(str(args[0]))
+                if expr.name == "split":
+                    sep = str(args[0])
+                    return rec.split(sep) if sep else list(rec)
+                if expr.name == "toCharArray":
+                    return list(rec)
+                if expr.name == "trim":
+                    return rec.strip()
                 if expr.name == "equals":
                     return rec == str(args[0])
+                if expr.name == "equalsIgnoreCase":
+                    return rec.lower() == str(args[0]).lower()
                 if expr.name == "toUpperCase":
                     return rec.upper()
                 if expr.name == "toLowerCase":
                     return rec.lower()
+            if isinstance(rec, _StringBuilderBox):
+                target = expr.receiver.name if isinstance(expr.receiver, VarRef) else "sb"
+                if expr.name == "append":
+                    rec.buf.append(str(args[0]))
+                    self._emit(expr.line, "VARIABLE_UPDATED", f"{target}.append({args[0]})", rec.value(), target_name=target, changed_vars=[target], visual_type="variable", emotion="happy")
+                    return rec
+                if expr.name == "reverse":
+                    rec.buf = [rec.value()[::-1]]
+                    self._emit(expr.line, "VARIABLE_UPDATED", f"{target}.reverse()", rec.value(), target_name=target, changed_vars=[target], visual_type="variable", emotion="celebrating")
+                    return rec
+                if expr.name == "toString":
+                    return rec.value()
+                if expr.name == "length":
+                    return len(rec.value())
+                if expr.name == "charAt":
+                    return rec.value()[int(args[0])]
+            if isinstance(rec, _MapBox):
+                target = expr.receiver.name if isinstance(expr.receiver, VarRef) else "map"
+                if expr.name == "put":
+                    k, v = args[0], args[1]
+                    old = rec.items.get(k)
+                    rec.items[k] = v
+                    self._emit(expr.line, "VARIABLE_UPDATED", f"{target}.put({k}, {v})", f"{k} → {v}", target_name=target, changed_vars=[target], visual_type="hashmap", emotion="happy", extra={"oldValue": old, "newValue": v})
+                    return old
+                if expr.name == "get":
+                    return rec.items.get(args[0])
+                if expr.name == "getOrDefault":
+                    return rec.items.get(args[0], args[1])
+                if expr.name == "containsKey":
+                    return args[0] in rec.items
+                if expr.name == "containsValue":
+                    return args[0] in rec.items.values()
+                if expr.name == "remove":
+                    val = rec.items.pop(args[0], None)
+                    self._emit(expr.line, "VARIABLE_UPDATED", f"{target}.remove({args[0]})", f"Removed {args[0]}", target_name=target, changed_vars=[target], visual_type="hashmap", emotion="explaining")
+                    return val
+                if expr.name == "size":
+                    return len(rec.items)
+                if expr.name == "isEmpty":
+                    return len(rec.items) == 0
+                if expr.name == "keySet":
+                    return list(rec.items.keys())
+                if expr.name == "values":
+                    return list(rec.items.values())
+            if isinstance(rec, _SetBox):
+                target = expr.receiver.name if isinstance(expr.receiver, VarRef) else "set"
+                if expr.name == "add":
+                    added = args[0] not in rec.items
+                    if added:
+                        rec.items.append(args[0])
+                    self._emit(expr.line, "VARIABLE_UPDATED", f"{target}.add({args[0]})", f"{'Added' if added else 'Duplicate'} {args[0]}", target_name=target, changed_vars=[target], visual_type="hashset", emotion="happy" if added else "thinking")
+                    return added
+                if expr.name == "contains":
+                    return args[0] in rec.items
+                if expr.name == "remove":
+                    existed = args[0] in rec.items
+                    if existed:
+                        rec.items.remove(args[0])
+                    return existed
+                if expr.name == "size":
+                    return len(rec.items)
+                if expr.name == "isEmpty":
+                    return len(rec.items) == 0
+            if isinstance(rec, _ListBox):
+                target = expr.receiver.name if isinstance(expr.receiver, VarRef) else "list"
+                if expr.name == "add":
+                    rec.items.append(args[0])
+                    self._emit(expr.line, "ARRAY_UPDATED", f"{target}.add({args[0]})", str(rec.items), target_name=target, changed_vars=[target], visual_type="array", emotion="happy", extra={"updatedIndex": len(rec.items) - 1, "newValue": args[0]})
+                    return True
+                if expr.name == "get":
+                    return rec.items[int(args[0])]
+                if expr.name == "set":
+                    idx = int(args[0])
+                    old_v = rec.items[idx]
+                    rec.items[idx] = args[1]
+                    self._emit(expr.line, "ARRAY_UPDATED", f"{target}.set({idx}, {args[1]})", f"{old_v} → {args[1]}", target_name=target, changed_vars=[target], visual_type="array", emotion="explaining", extra={"updatedIndex": idx, "oldValue": old_v, "newValue": args[1]})
+                    return old_v
+                if expr.name == "remove":
+                    val = rec.items.pop(int(args[0]))
+                    return val
+                if expr.name == "size":
+                    return len(rec.items)
+                if expr.name == "isEmpty":
+                    return len(rec.items) == 0
             if isinstance(rec, _StackBox):
                 target = expr.receiver.name if isinstance(expr.receiver, VarRef) else "stack"
                 if expr.name == "push":

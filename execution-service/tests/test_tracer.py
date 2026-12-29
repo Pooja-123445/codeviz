@@ -210,4 +210,103 @@ public class Main {
     assert len(map_put) == 1
 
 
+def test_two_pointers_comma_decl_n_minus_1_and_inner_analysis():
+    code = """public class Main {
+    public static void main(String[] args) {
+        int[] arr = {1, 3, 4, 6, 8};
+        int n = arr.length;
+        int target = 10, left = 0, right = n - 1;
+        boolean found = false;
+        while (left < right) {
+            int sum = arr[left] + arr[right];
+            if (sum == target) {
+                found = true;
+                break;
+            }
+            if (sum < target) left++;
+            else right--;
+        }
+        System.out.println(found);
+    }
+}"""
+    res = JavaSubsetTracer(code).run()
+    assert res["compilationSuccess"] is True
+    assert res["runtimeSuccess"] is True
+    assert res["stdout"].strip() == "true"
+
+    # right = n - 1 must compute 5 - 1 = 4 and include breakdown + originNote
+    right_init = [s for s in res["steps"] if s["event"] == "VARIABLE_INITIALIZED" and s["targetName"] == "right"][0]
+    assert right_init["variables"]["right"] == 4
+    bd = right_init["extra"]["breakdown"]
+    assert bd["formula"] == "5 - 1 = 4"
+    assert "4" in bd["originNote"]
+
+    # While loop step must carry both activePointers and loopAnalysis
+    while_steps = [s for s in res["steps"] if s["event"] == "LOOP_ITERATION_START"]
+    assert len(while_steps) >= 2
+    first_loop = while_steps[0]
+    assert first_loop["extra"]["activePointers"]["left"]["index"] == 0
+    assert first_loop["extra"]["activePointers"]["left"]["element"] == 1
+    assert first_loop["extra"]["activePointers"]["right"]["index"] == 4
+    assert first_loop["extra"]["activePointers"]["right"]["element"] == 8
+    assert first_loop["extra"]["loopAnalysis"]["conditionExpr"] == "left < right"
+    assert "left (0) < right (4)" in first_loop["extra"]["loopAnalysis"]["boundsSummary"]
+
+    # Condition step must carry decisionAnalysis
+    cond_steps = [s for s in res["steps"] if s["event"] == "CONDITION_EVALUATED"]
+    assert len(cond_steps) >= 1
+    assert "trueAction" in cond_steps[0]["extra"]["decisionAnalysis"]
+    assert "falseAction" in cond_steps[0]["extra"]["decisionAnalysis"]
+
+
+def test_postfix_index_hashmap_return_and_helper_method():
+    code = """import java.util.HashMap;
+public class Main {
+    static int doubleIt(int x) {
+        return x * 2;
+    }
+    public static void main(String[] args) {
+        int[] arr = {1, 1, 2, 2, 3};
+        int slow = 1;
+        for (int fast = 1; fast < arr.length; fast++) {
+            if (arr[fast] != arr[fast - 1]) arr[slow++] = arr[fast];
+        }
+        HashMap<Integer, Integer> map = new HashMap<>();
+        map.put(slow, doubleIt(slow));
+        System.out.println(map.get(slow));
+        return;
+    }
+}"""
+    res = JavaSubsetTracer(code).run()
+    assert res["compilationSuccess"] is True
+    assert res["runtimeSuccess"] is True
+    assert res["stdout"].strip() == "6"
+
+
+def test_story_blueprint_evaluates_n_minus_1_and_explains_symbolic():
+    from app.story_blueprint import build_story_blueprint
+
+    code_known = """import java.util.Scanner;
+public class Main {
+    public static void main(String[] args) {
+        int[] arr = {10, 20, 30, 40};
+        int n = arr.length;
+        int left = 0, right = n - 1;
+        while (left < right) {
+            left++;
+            right--;
+        }
+    }
+}"""
+    bp = build_story_blueprint(code_known)
+    assert bp is not None
+    right_steps = [s for s in bp["steps"] if s["targetName"] == "right"]
+    assert len(right_steps) == 1
+    assert right_steps[0]["variables"]["right"] == 3
+    assert right_steps[0]["extra"]["breakdown"]["formula"] == "4 - 1 = 3"
+    loop_steps = [s for s in bp["steps"] if s["event"] == "LOOP_ITERATION_START"]
+    assert "loopAnalysis" in loop_steps[0]["extra"]
+
+
+
 

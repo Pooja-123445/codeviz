@@ -35,6 +35,7 @@ import {
 } from '../services/api';
 import { isSpeechSupported, playChalkSound, speakText, stopSpeaking } from '../utils/speech';
 import ProfViz from '../classroom/ProfViz';
+import LiveDryRunCorner from '../classroom/LiveDryRunCorner';
 import ExecutionVisualizer from '../visualizations/ExecutionVisualizer';
 import VirtualBoardModal from '../classroom/VirtualBoardModal';
 import LessonQuizModal from '../classroom/LessonQuizModal';
@@ -606,88 +607,98 @@ export default function ClassroomPage() {
 
       {/* Main Split Classroom Board */}
       <div className="grid gap-5 xl:grid-cols-12">
-        {/* LEFT: Interactive Java Code (Click ANY line to focus & explain!) */}
-        <div className="flex flex-col overflow-hidden rounded-3xl border border-ink/10 bg-[#0F172A] text-slate-100 shadow-board xl:col-span-5">
-          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-            <span className="font-mono text-xs font-bold text-amber-300">Main.java</span>
-            <span className="text-[11px] text-slate-300">
-              {isTa ? 'எந்த வரியையும் கிளிக் செய்யுங்கள்' : 'Click any line to inspect & visualize'}
-            </span>
-          </div>
+        {/* LEFT: Interactive Java Code + Continuous Live Dry Run Corner */}
+        <div className="flex flex-col gap-4 xl:col-span-5">
+          <div className="flex flex-col overflow-hidden rounded-3xl border border-ink/10 bg-[#0F172A] text-slate-100 shadow-board">
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <span className="font-mono text-xs font-bold text-amber-300">Main.java</span>
+              <span className="text-[11px] text-slate-300">
+                {isTa ? 'எந்த வரியையும் கிளிக் செய்யுங்கள்' : 'Click any line to inspect & visualize'}
+              </span>
+            </div>
 
-          <div className="max-h-[420px] flex-1 overflow-auto p-3 font-mono text-[13px] leading-6">
-            {sourceLines.map((lineText, idx) => {
-              const lineNum = idx + 1;
-              const isCurrent = currentStep.line === lineNum;
-              const hasSteps = steps.some((s) => s.line === lineNum);
-              return (
-                <div
-                  key={lineNum}
-                  onClick={() => lineText.trim() && handleClickCodeLine(lineNum, lineText)}
-                  className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-0.5 transition ${
-                    isCurrent
-                      ? 'bg-amber-400/20 ring-1 ring-amber-400/70'
-                      : 'hover:bg-white/5'
-                  }`}
-                >
-                  <span
-                    className={`w-6 shrink-0 select-none text-right text-xs ${
-                      isCurrent ? 'font-bold text-amber-300' : 'text-slate-500'
+            <div className="max-h-[380px] flex-1 overflow-auto p-3 font-mono text-[13px] leading-6">
+              {sourceLines.map((lineText, idx) => {
+                const lineNum = idx + 1;
+                const isCurrent = currentStep.line === lineNum;
+                const hasSteps = steps.some((s) => s.line === lineNum);
+                return (
+                  <div
+                    key={lineNum}
+                    onClick={() => lineText.trim() && handleClickCodeLine(lineNum, lineText)}
+                    className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-0.5 transition ${
+                      isCurrent
+                        ? 'bg-amber-400/20 ring-1 ring-amber-400/70'
+                        : 'hover:bg-white/5'
                     }`}
                   >
-                    {lineNum}
-                  </span>
-                  <pre className="flex-1 overflow-x-auto whitespace-pre text-slate-100">
-                    {lineText || ' '}
-                  </pre>
-                  {lineText.trim() && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openDoubtForLine(lineNum, lineText);
-                      }}
-                      className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
-                        isCurrent
-                          ? 'bg-amber-400 text-slate-900 opacity-100'
-                          : hasSteps
-                          ? 'bg-primary-600/80 text-white opacity-0 group-hover:opacity-100'
-                          : 'bg-slate-700 text-slate-200 opacity-0 group-hover:opacity-100'
+                    <span
+                      className={`w-6 shrink-0 select-none text-right text-xs ${
+                        isCurrent ? 'font-bold text-amber-300' : 'text-slate-500'
                       }`}
-                      title={`Ask Prof. Viz about line ${lineNum}`}
                     >
-                      Ask
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                      {lineNum}
+                    </span>
+                    <pre className="flex-1 overflow-x-auto whitespace-pre text-slate-100">
+                      {lineText || ' '}
+                    </pre>
+                    {lineText.trim() && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDoubtForLine(lineNum, lineText);
+                        }}
+                        className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                          isCurrent
+                            ? 'bg-amber-400 text-slate-900 opacity-100'
+                            : hasSteps
+                            ? 'bg-primary-600/80 text-white opacity-0 group-hover:opacity-100'
+                            : 'bg-slate-700 text-slate-200 opacity-0 group-hover:opacity-100'
+                        }`}
+                        title={`Ask Prof. Viz about line ${lineNum}`}
+                      >
+                        Ask
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {selectedLineNote && (
+              <div className="border-t border-amber-400/30 bg-amber-500/15 px-4 py-2 text-xs text-amber-100">
+                {selectedLineNote.note}
+              </div>
+            )}
+
+            {/* Step Scrubber */}
+            <div className="border-t border-white/10 bg-slate-950/60 px-4 py-3">
+              <div className="mb-1.5 flex items-center justify-between text-xs text-slate-300">
+                <span>
+                  Step <strong>{currentStep.step}</strong> / {totalSteps}
+                </span>
+                <span className="font-mono text-amber-300">Line {currentStep.line}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0, totalSteps - 1)}
+                value={stepIndex}
+                onChange={(e) => jumpToStep(Number(e.target.value))}
+                className="w-full accent-amber-400"
+                aria-label="Execution step timeline"
+              />
+            </div>
           </div>
 
-          {selectedLineNote && (
-            <div className="border-t border-amber-400/30 bg-amber-500/15 px-4 py-2 text-xs text-amber-100">
-              {selectedLineNote.note}
-            </div>
-          )}
-
-          {/* Step Scrubber */}
-          <div className="border-t border-white/10 bg-slate-950/60 px-4 py-3">
-            <div className="mb-1.5 flex items-center justify-between text-xs text-slate-300">
-              <span>
-                Step <strong>{currentStep.step}</strong> / {totalSteps}
-              </span>
-              <span className="font-mono text-amber-300">Line {currentStep.line}</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0, totalSteps - 1)}
-              value={stepIndex}
-              onChange={(e) => jumpToStep(Number(e.target.value))}
-              className="w-full accent-amber-400"
-              aria-label="Execution step timeline"
-            />
-          </div>
+          <LiveDryRunCorner
+            steps={steps}
+            stepIndex={stepIndex}
+            onSelectStep={(idx) => jumpToStep(idx)}
+            language={language}
+            maxHeightClass="max-h-[240px]"
+          />
         </div>
 
         {/* RIGHT: Golden Box Visualization + Speaking Prof. Viz + Theory/Practical */}
