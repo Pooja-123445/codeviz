@@ -36,6 +36,7 @@ import {
 import { isSpeechSupported, playChalkSound, speakText, stopSpeaking } from '../utils/speech';
 import ProfViz from '../classroom/ProfViz';
 import ExecutionVisualizer from '../visualizations/ExecutionVisualizer';
+import VirtualBoardModal from '../classroom/VirtualBoardModal';
 
 export default function ClassroomPage() {
   const {
@@ -47,6 +48,7 @@ export default function ClassroomPage() {
     draftCode,
     draftQuestion,
     language,
+    toggleLanguage,
     savedLessons,
     toggleSaveLesson,
     history,
@@ -63,6 +65,7 @@ export default function ClassroomPage() {
   const [showExplanation, setShowExplanation] = useState(true);
   const [replayPulse, setReplayPulse] = useState(0);
   const [autoBootError, setAutoBootError] = useState('');
+  const [boardOpen, setBoardOpen] = useState(false);
   const [booting, setBooting] = useState(false);
 
   // Voice & Interactive Tabs state
@@ -410,6 +413,19 @@ export default function ClassroomPage() {
               {voiceEnabled ? (isTa ? 'குரல் ON' : 'Voice ON') : isTa ? 'குரல் OFF' : 'Voice OFF'}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              stopSpeaking();
+              setBoardOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-400/20 px-3 py-2 text-xs font-extrabold text-amber-900 hover:bg-amber-400/35"
+            title="Launch Prof. Viz Virtual Chalkboard Theatre"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-700" />
+            {isTa ? 'மெய்நிகர் பலகை' : 'Virtual Board'}
+          </button>
           <Link
             to="/report"
             className="inline-flex items-center gap-1.5 rounded-xl border border-ink/15 bg-canvas px-3 py-2 text-xs font-bold text-ink hover:border-primary-400"
@@ -812,9 +828,22 @@ export default function ClassroomPage() {
 
         {bottomTab === 'chalk' ? (
           <div className="chalkboard-grid max-h-[360px] overflow-y-auto rounded-2xl border-[5px] border-amber-900/60 p-5 font-mono text-xs text-amber-50 shadow-inner">
-            <p className="mb-3 border-b border-white/15 pb-2 text-sm font-bold text-yellow-200">
-              ✏️ Prof. Viz Chalkboard — Step-by-Step Dry Run (Lines Written So Far: {stepIndex + 1}/{totalSteps})
-            </p>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-2">
+              <p className="text-sm font-bold text-yellow-200">
+                ✏️ Prof. Viz Chalkboard — Step-by-Step Dry Run (Lines Written So Far: {stepIndex + 1}/{totalSteps})
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  stopSpeaking();
+                  setBoardOpen(true);
+                }}
+                className="rounded-xl bg-amber-400 px-3 py-1.5 font-sans text-xs font-extrabold text-amber-950 shadow hover:bg-amber-300"
+              >
+                ▶ {isTa ? 'முழு மெய்நிகர் பலகையைத் திற' : 'Open Full Virtual Board + Speak'}
+              </button>
+            </div>
             <div className="space-y-2">
               {steps.slice(0, stepIndex + 1).map((st, idx) => (
                 <motion.div
@@ -1144,6 +1173,19 @@ export default function ClassroomPage() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Full-Screen Virtual Chalkboard Theatre + Predict-Before-Run Mode */}
+      <VirtualBoardModal
+        open={boardOpen}
+        onClose={() => setBoardOpen(false)}
+        steps={steps}
+        explanations={explanations}
+        stepIndex={stepIndex}
+        setStepIndex={setStepIndex}
+        language={language}
+        onToggleLanguage={toggleLanguage}
+        onAwardXp={(xp) => awardXp(xp)}
+      />
     </div>
   );
 }

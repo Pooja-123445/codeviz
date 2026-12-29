@@ -9,12 +9,19 @@ import {
   Flame,
   Lightbulb,
   Eye,
+  EyeOff,
   Lock,
   BookOpen,
+  Code2,
+  RotateCcw,
 } from 'lucide-react';
 import { DSA_PROBLEMS, DSA_TOPICS } from '../data/dsaProblems';
 import { useApp } from '../context/AppContext';
 import { executeJavaSubmission } from '../services/api';
+
+function buildBlankTemplate(problem) {
+  return `public class Main {\n    public static void main(String[] args) {\n        // Problem: ${problem.title}\n        // Write your Java solution below and click Run!\n        \n    }\n}`;
+}
 
 export default function PracticePage() {
   const {
@@ -31,7 +38,8 @@ export default function PracticePage() {
 
   const [topic, setTopic] = useState('All');
   const [selected, setSelected] = useState(DSA_PROBLEMS[0]);
-  const [code, setCode] = useState(DSA_PROBLEMS[0].starterCode);
+  const [code, setCode] = useState(() => buildBlankTemplate(DSA_PROBLEMS[0]));
+  const [showSolution, setShowSolution] = useState(false);
   const [running, setRunning] = useState(false);
   const [runOutcome, setRunOutcome] = useState(null);
 
@@ -42,7 +50,8 @@ export default function PracticePage() {
 
   function selectProblem(prob) {
     setSelected(prob);
-    setCode(prob.starterCode);
+    setCode(buildBlankTemplate(prob));
+    setShowSolution(false);
     setRunOutcome(null);
   }
 
@@ -228,17 +237,48 @@ export default function PracticePage() {
           </div>
 
           <div className="overflow-hidden rounded-2xl border border-ink/10 bg-white shadow-soft">
-            <div className="flex items-center justify-between border-b border-ink/10 bg-slate-50 px-4 py-2.5">
-              <span className="font-mono text-xs font-bold text-slate-600">Main.java</span>
-              <button
-                type="button"
-                onClick={handleRunTests}
-                disabled={running}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-4 py-2 text-xs font-bold text-white shadow hover:bg-primary-700 disabled:opacity-50"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                {running ? 'Running Tests...' : 'Run Normal + Hidden Tests'}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink/10 bg-slate-50 px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs font-bold text-slate-600">Main.java</span>
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                  {isTa ? 'நீங்களே எழுதுங்கள்' : 'Write Your Own Solution'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCode(buildBlankTemplate(selected));
+                    setRunOutcome(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-ink/15 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:text-ink"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSolution((s) => !s)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                    showSolution
+                      ? 'border-amber-400 bg-amber-100 text-amber-950'
+                      : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  }`}
+                >
+                  {showSolution ? <EyeOff className="h-3.5 w-3.5" /> : <Code2 className="h-3.5 w-3.5" />}
+                  {showSolution
+                    ? isTa ? 'குறியீட்டை மறை' : 'Hide Code'
+                    : isTa ? 'குறியீட்டைப் பார்' : 'View Code'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRunTests}
+                  disabled={running}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-4 py-1.5 text-xs font-bold text-white shadow hover:bg-primary-700 disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  {running ? 'Running Tests...' : 'Run Normal + Hidden Tests'}
+                </button>
+              </div>
             </div>
             <Editor
               height="300px"
@@ -254,6 +294,28 @@ export default function PracticePage() {
                 automaticLayout: true,
               }}
             />
+
+            {/* Optional Reference Solution Panel — ONLY visible when user clicks "View Code" */}
+            {showSolution && (
+              <div className="border-t border-amber-200 bg-amber-50/60 p-4">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
+                    <Code2 className="h-4 w-4" />
+                    {isTa ? 'மாதிரி தீர்வு (Reference Solution)' : 'Reference Solution (Only shown because you clicked View Code)'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setCode(selected.starterCode)}
+                    className="rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-600"
+                  >
+                    {isTa ? 'எடிட்டரில் போடு' : 'Load into Editor'}
+                  </button>
+                </div>
+                <pre className="max-h-56 overflow-auto rounded-xl bg-[#0F172A] p-3.5 font-mono text-xs leading-5 text-amber-100">
+                  {selected.starterCode}
+                </pre>
+              </div>
+            )}
           </div>
 
           {/* Test Results Panel */}
