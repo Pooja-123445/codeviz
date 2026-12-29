@@ -141,6 +141,44 @@ function getStoryChapter(step, language) {
   }
 }
 
+const VAR_PALETTES = [
+  { box: 'border-2 border-sky-400 bg-sky-500/20 shadow-lg shadow-sky-950/30', label: 'text-sky-200', chip: 'bg-sky-950/70 text-sky-200' },
+  { box: 'border-2 border-emerald-400 bg-emerald-500/20 shadow-lg shadow-emerald-950/30', label: 'text-emerald-200', chip: 'bg-emerald-950/70 text-emerald-200' },
+  { box: 'border-2 border-violet-400 bg-violet-500/20 shadow-lg shadow-violet-950/30', label: 'text-violet-200', chip: 'bg-violet-950/70 text-violet-200' },
+  { box: 'border-2 border-rose-400 bg-rose-500/20 shadow-lg shadow-rose-950/30', label: 'text-rose-200', chip: 'bg-rose-950/70 text-rose-200' },
+  { box: 'border-2 border-cyan-400 bg-cyan-500/20 shadow-lg shadow-cyan-950/30', label: 'text-cyan-200', chip: 'bg-cyan-950/70 text-cyan-200' },
+];
+
+function getVarPalette(name, isChampion, isChanged, storyMode) {
+  if (!storyMode) {
+    return isChanged
+      ? { box: 'border-2 border-emerald-400 bg-emerald-500/20', label: 'text-emerald-200', chip: 'bg-emerald-950/70 text-emerald-200' }
+      : { box: 'border-2 border-white/15 bg-slate-800/70', label: 'text-indigo-200', chip: 'bg-slate-900 text-slate-200' };
+  }
+  // Reserve shimmering Gold for champion trackers (max, min, sum, result, foundIndex)
+  if (isChampion) {
+    return {
+      box: isChanged ? 'golden-box-active' : 'golden-box',
+      label: 'text-amber-200',
+      chip: 'bg-amber-950/70 text-yellow-300',
+    };
+  }
+  // Loop indices get crisp Emerald Green
+  if (['i', 'j', 'k', 'left', 'right', 'mid', 'idx', 'start', 'end'].includes(name)) {
+    return {
+      box: `border-2 border-emerald-400 ${isChanged ? 'bg-emerald-500/35 ring-2 ring-emerald-300/60' : 'bg-emerald-500/20'} shadow-lg shadow-emerald-950/30`,
+      label: 'text-emerald-200',
+      chip: 'bg-emerald-950/70 text-emerald-200',
+    };
+  }
+  let hash = 0;
+  for (let c = 0; c < name.length; c++) hash = (hash * 31 + name.charCodeAt(c)) | 0;
+  const base = VAR_PALETTES[Math.abs(hash) % VAR_PALETTES.length];
+  return isChanged
+    ? { ...base, box: `${base.box} ring-2 ring-white/70` }
+    : base;
+}
+
 export default function ExecutionVisualizer({ step, showVariables = true, language = 'en' }) {
   const [storyMode, setStoryMode] = useState(true);
 
@@ -160,12 +198,16 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
   const arrays = [];
   const stacks = [];
   const queues = [];
+  const hashmaps = [];
+  const hashsets = [];
   const scalars = [];
 
   Object.entries(variables).forEach(([name, value]) => {
     const kind = varTypes[name] || (Array.isArray(value) ? 'array' : typeof value);
     if (kind === 'stack') stacks.push({ name, value: Array.isArray(value) ? value : [] });
     else if (kind === 'queue') queues.push({ name, value: Array.isArray(value) ? value : [] });
+    else if (kind === 'hashmap') hashmaps.push({ name, value: Array.isArray(value) ? value : [] });
+    else if (kind === 'hashset') hashsets.push({ name, value: Array.isArray(value) ? value : [] });
     else if (Array.isArray(value)) arrays.push({ name, value });
     else scalars.push({ name, value, kind });
   });
@@ -287,12 +329,12 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
           <div
             className={`rounded-xl border-2 px-4 py-2.5 text-center transition ${
               step.conditionResult === false
-                ? 'border-amber-400 bg-amber-500/25 shadow-lg shadow-amber-900/40'
+                ? 'border-rose-500 bg-rose-500/25 shadow-lg shadow-rose-900/40'
                 : 'border-white/10 bg-white/5 opacity-45'
             }`}
           >
-            <p className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-              🛡️ NO Door (FALSE)
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-rose-300">
+              ❌ NO Door (FALSE)
             </p>
             <p className="text-xs font-semibold text-white">
               {step.conditionResult === false ? 'Skipped → Keep Current Value' : 'Not taken'}
@@ -301,14 +343,16 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
         </div>
       )}
 
-      {/* Arrays Visualization as Numbered Golden Treasure Pedestals */}
+      {/* Arrays Visualization — Distinct Royal/Sky Blue Boxes + Emerald Pointer */}
       {arrays.map(({ name, value }) => (
-        <div key={name} className="rounded-2xl border border-amber-300/20 bg-white/5 p-5">
+        <div key={name} className="rounded-2xl border border-sky-400/30 bg-sky-950/20 p-5">
           <div className="mb-2 flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-mono text-sm font-bold text-amber-300">
+            <span className="inline-flex items-center gap-1.5 font-mono text-sm font-bold text-sky-300">
               <Box className="h-4 w-4" /> int[] {name}
             </span>
-            <span className="text-xs text-slate-300">{value.length} Golden Boxes</span>
+            <span className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-bold text-sky-200">
+              {value.length} Array Boxes
+            </span>
           </div>
           <div className="overflow-x-auto pb-2">
             <div className="inline-flex min-w-max items-end gap-3 pt-10">
@@ -324,10 +368,10 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
                           transition={{ type: 'spring', stiffness: 320, damping: 24 }}
                           className="flex flex-col items-center"
                         >
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-950 shadow-lg">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-emerald-950 shadow-lg">
                             <Compass className="h-3 w-3" /> {activePointerName}={idx}
                           </span>
-                          <ArrowDown className="h-4 w-4 text-amber-300" />
+                          <ArrowDown className="h-4 w-4 text-emerald-300" />
                         </motion.div>
                       )}
                     </div>
@@ -342,25 +386,20 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
                         isUpdated
                           ? 'golden-box-active text-white'
                           : isPointed && storyMode
-                          ? 'golden-box-active text-amber-50'
+                          ? 'border-2 border-emerald-300 bg-emerald-500/35 text-white shadow-lg shadow-emerald-500/40'
                           : storyMode
-                          ? 'golden-box text-amber-100'
+                          ? 'border-2 border-sky-400 bg-sky-500/25 text-sky-50 shadow-md shadow-sky-950/40'
                           : isPointed
-                          ? 'border-2 border-amber-400 bg-amber-400/20 text-amber-100'
+                          ? 'border-2 border-emerald-400 bg-emerald-400/20 text-emerald-100'
                           : 'border-2 border-white/20 bg-slate-800/80 text-white'
                       }`}
                     >
                       {String(item)}
-                      {storyMode && (
-                        <span className="pointer-events-none absolute right-1 top-0.5 text-[10px] opacity-80">
-                          ✦
-                        </span>
-                      )}
                     </motion.div>
 
                     <span
                       className={`mt-1.5 font-mono text-xs ${
-                        isPointed ? 'font-bold text-amber-300' : 'text-slate-400'
+                        isPointed ? 'font-bold text-emerald-300' : 'text-sky-300/80'
                       }`}
                     >
                       [{idx}]
@@ -373,22 +412,24 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
         </div>
       ))}
 
-      {/* Stack Visualization (LIFO Golden Plate Tower) */}
+      {/* Stack Visualization — Vibrant Cyan/Teal LIFO Tower */}
       {stacks.map(({ name, value }) => (
-        <div key={name} className="rounded-2xl border border-amber-300/20 bg-white/5 p-5">
+        <div key={name} className="rounded-2xl border border-cyan-400/30 bg-cyan-950/20 p-5">
           <div className="mb-3 flex items-center justify-between">
-            <span className="font-mono text-sm font-bold text-amber-300">Stack {name} (LIFO Tower)</span>
-            <span className="text-xs text-slate-300">size = {value.length}</span>
+            <span className="font-mono text-sm font-bold text-cyan-300">Stack {name} (LIFO Tower)</span>
+            <span className="rounded-full bg-cyan-500/20 px-2.5 py-0.5 text-[11px] font-bold text-cyan-200">
+              size = {value.length}
+            </span>
           </div>
-          <div className="mx-auto flex min-h-[120px] max-w-xs flex-col-reverse items-center gap-2 rounded-xl border-x-4 border-b-4 border-amber-400/60 bg-slate-900/50 px-6 py-4">
+          <div className="mx-auto flex min-h-[120px] max-w-xs flex-col-reverse items-center gap-2 rounded-xl border-x-4 border-b-4 border-cyan-400/70 bg-slate-900/60 px-6 py-4">
             <AnimatePresence>
               {value.map((item, idx) => (
                 <motion.div
                   key={`${idx}-${item}`}
-                  initial={{ opacity: 0, y: -24, scale: 0.9 }}
+                  initial={{ opacity: 0, y: -28, scale: 0.88 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -32, scale: 0.85 }}
-                  className="golden-box flex w-44 items-center justify-between rounded-xl px-4 py-2 font-mono font-bold text-amber-50"
+                  exit={{ opacity: 0, y: -36, scale: 0.8 }}
+                  className="flex w-44 items-center justify-between rounded-xl border-2 border-cyan-300 bg-cyan-500/30 px-4 py-2 font-mono font-bold text-cyan-50 shadow-lg"
                 >
                   <span>{String(item)}</span>
                   {idx === value.length - 1 && (
@@ -404,14 +445,16 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
         </div>
       ))}
 
-      {/* Queue Visualization (FIFO Parade) */}
+      {/* Queue Visualization — Vibrant Violet/Purple FIFO Parade */}
       {queues.map(({ name, value }) => (
-        <div key={name} className="rounded-2xl border border-amber-300/20 bg-white/5 p-5">
+        <div key={name} className="rounded-2xl border border-purple-400/30 bg-purple-950/20 p-5">
           <div className="mb-3 flex items-center justify-between">
-            <span className="font-mono text-sm font-bold text-amber-300">Queue {name} (FIFO Parade)</span>
-            <span className="text-xs text-slate-300">Front → Back</span>
+            <span className="font-mono text-sm font-bold text-purple-300">Queue {name} (FIFO Parade)</span>
+            <span className="rounded-full bg-purple-500/20 px-2.5 py-0.5 text-[11px] font-bold text-purple-200">
+              Front → Back
+            </span>
           </div>
-          <div className="flex min-h-[76px] flex-wrap items-center gap-2 rounded-xl border-y-2 border-dashed border-amber-400/50 bg-slate-900/50 px-4 py-4">
+          <div className="flex min-h-[76px] flex-wrap items-center gap-2 rounded-xl border-y-2 border-dashed border-purple-400/60 bg-slate-900/60 px-4 py-4">
             <span className="mr-1 text-[10px] font-bold uppercase text-emerald-300">OUT ←</span>
             <AnimatePresence>
               {value.map((item, idx) => (
@@ -422,10 +465,10 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
                   exit={{ opacity: 0, x: -24 }}
                   className="inline-flex items-center gap-2"
                 >
-                  <div className="golden-box rounded-xl px-4 py-2 font-mono font-bold text-amber-50">
+                  <div className="rounded-xl border-2 border-purple-300 bg-purple-500/30 px-4 py-2 font-mono font-bold text-purple-50 shadow">
                     {String(item)}
                   </div>
-                  {idx < value.length - 1 && <ArrowRight className="h-4 w-4 text-amber-400" />}
+                  {idx < value.length - 1 && <ArrowRight className="h-4 w-4 text-purple-300" />}
                 </motion.div>
               ))}
             </AnimatePresence>
@@ -435,17 +478,68 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
         </div>
       ))}
 
-      {/* Golden Variable Storage Boxes */}
+      {/* HashMap Visualization — Coral/Rose Key→Value Cards */}
+      {hashmaps.map(({ name, value }) => (
+        <div key={name} className="rounded-2xl border border-rose-400/30 bg-rose-950/20 p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="font-mono text-sm font-bold text-rose-300">HashMap {name} (Key → Value)</span>
+            <span className="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-bold text-rose-200">
+              {value.length} entries
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {value.map((entry, idx) => (
+              <motion.div
+                key={`${idx}-${entry}`}
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="rounded-xl border-2 border-rose-300 bg-rose-500/25 px-3.5 py-2 font-mono text-xs font-bold text-rose-50 shadow"
+              >
+                {String(entry)}
+              </motion.div>
+            ))}
+            {value.length === 0 && <span className="text-xs text-slate-400">(empty map)</span>}
+          </div>
+        </div>
+      ))}
+
+      {/* HashSet Visualization — Pink/Rose Unique Bubbles */}
+      {hashsets.map(({ name, value }) => (
+        <div key={name} className="rounded-2xl border border-fuchsia-400/30 bg-fuchsia-950/20 p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="font-mono text-sm font-bold text-fuchsia-300">HashSet {name} (Unique Bag)</span>
+            <span className="rounded-full bg-fuchsia-500/20 px-2.5 py-0.5 text-[11px] font-bold text-fuchsia-200">
+              {value.length} unique
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {value.map((item, idx) => (
+              <motion.div
+                key={`${idx}-${item}`}
+                initial={{ opacity: 0, scale: 0.8 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="rounded-full border-2 border-fuchsia-300 bg-fuchsia-500/25 px-4 py-1.5 font-mono text-xs font-bold text-fuchsia-50 shadow"
+              >
+                {String(item)}
+              </motion.div>
+            ))}
+            {value.length === 0 && <span className="text-xs text-slate-400">(empty set)</span>}
+          </div>
+        </div>
+      ))}
+
+      {/* Color-Coded Memory Boxes (Gold for Champion Trackers, Green for Pointers, Blue/Violet/Rose for Others) */}
       {showVariables && scalars.length > 0 && (
-        <div className="rounded-2xl border border-amber-300/20 bg-white/5 p-5">
-          <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
-            <Sparkles className="h-3.5 w-3.5" />
-            {language === 'ta' ? 'தங்க நினைவகப் பெட்டிகள் (Golden Memory Boxes)' : 'Golden Memory Boxes'}
+        <div className="rounded-2xl border border-white/15 bg-white/5 p-5">
+          <p className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-300">
+            <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+            {language === 'ta' ? 'வண்ண நினைவகப் பெட்டிகள் (Color-Coded Memory)' : 'Color-Coded Memory Boxes'}
           </p>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
             {scalars.map(({ name, value, kind }) => {
               const isChanged = changed.has(name);
               const isChampion = CHAMPION_VARS.has(name);
+              const palette = getVarPalette(name, isChampion, isChanged, storyMode);
               const oldVal = isChanged && step.extra?.oldValue !== undefined ? step.extra.oldValue : null;
               return (
                 <motion.div
@@ -455,24 +549,14 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
                     y: isChanged ? [0, -5, 0] : 0,
                   }}
                   transition={{ duration: 0.34 }}
-                  className={`relative overflow-hidden rounded-2xl px-3.5 py-3 ${
-                    isChanged && storyMode
-                      ? 'golden-box-active'
-                      : isChampion && storyMode
-                      ? 'golden-box'
-                      : storyMode
-                      ? 'golden-box opacity-90'
-                      : isChanged
-                      ? 'border-2 border-emerald-400 bg-emerald-500/20'
-                      : 'border-2 border-white/15 bg-slate-800/70'
-                  }`}
+                  className={`relative overflow-hidden rounded-2xl px-3.5 py-3 ${palette.box}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="inline-flex items-center gap-1 truncate font-mono text-xs font-extrabold text-amber-200">
+                    <span className={`inline-flex items-center gap-1 truncate font-mono text-xs font-extrabold ${palette.label}`}>
                       {isChampion && storyMode && <Crown className="h-3.5 w-3.5 shrink-0 text-yellow-300" />}
                       {name}
                     </span>
-                    <span className="text-[9px] font-semibold uppercase text-amber-100/70">{kind}</span>
+                    <span className="text-[9px] font-semibold uppercase text-white/70">{kind}</span>
                   </div>
 
                   <p className="mt-1 truncate font-mono text-lg font-extrabold text-white">
@@ -480,7 +564,7 @@ export default function ExecutionVisualizer({ step, showVariables = true, langua
                   </p>
 
                   {isChanged && (
-                    <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-950/60 px-2 py-0.5 font-mono text-[10px] font-bold text-yellow-300">
+                    <span className={`mt-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${palette.chip}`}>
                       {oldVal !== null ? `${oldVal} → ${value}` : '✦ New!'}
                     </span>
                   )}

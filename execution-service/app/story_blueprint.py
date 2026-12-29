@@ -15,6 +15,7 @@ IMPORTANT:
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any, Dict, List, Optional
 
@@ -173,40 +174,273 @@ def build_story_blueprint(source: str) -> Optional[Dict[str, Any]]:
             })
             continue
 
-        # Variable / Collection creation
-        m_var = re.match(r"^(?:final\s+)?([\w<>\[\],\s]+?)\s+(\w+)\s*=\s*(.+?);$", stripped)
-        if m_var:
-            v_type, v_name, v_rhs = m_var.group(1).strip(), m_var.group(2).strip(), m_var.group(3).strip()
-            discovered_boxes[v_name] = v_rhs[:26]
-            discovered_types[v_name] = "golden_box" if any(k in v_type for k in ("int", "double", "String", "boolean", "Node", "Tree")) else "collection"
-            is_arr_lit = v_rhs.startswith("{") and v_rhs.endswith("}")
-            if is_arr_lit:
-                items = [x.strip().strip('"') for x in v_rhs[1:-1].split(",") if x.strip()]
-                discovered_boxes[v_name] = items
-                discovered_types[v_name] = "array"
+        # Check pop/poll/remove BEFORE generic var declaration so `int top = stack.pop();` animates the pop!
+        m_pop = re.match(r"^(?:[\w<>]+\s+(\w+)\s*=\s*)?(\w+)\.pop\(\)\s*;", stripped)
+        if m_pop:
+            assign_var, t_name = m_pop.group(1), m_pop.group(2)
+            lst = discovered_boxes.get(t_name)
+            popped = lst.pop() if isinstance(lst, list) and lst else "top"
+            discovered_types[t_name] = "stack"
+            changed = [t_name]
+            if assign_var:
+                discovered_boxes[assign_var] = popped
+                discovered_types[assign_var] = "int"
+                changed.append(assign_var)
             steps.append({
                 "step": len(steps) + 1,
                 "line": line_no,
                 "codeLine": stripped,
-                "event": "ARRAY_INITIALIZED" if is_arr_lit else "VARIABLE_INITIALIZED",
+                "event": "STACK_POP",
                 "expression": stripped,
-                "evaluatedResult": f"Golden Box '{v_name}' ← {v_rhs[:28]}",
+                "evaluatedResult": f"Popped {popped} from top",
+                "pointerName": None,
+                "pointerIndex": None,
+                "targetName": t_name,
+                "variables": copy.deepcopy(discovered_boxes),
+                "variableTypes": dict(discovered_types),
+                "changedVars": changed,
+                "conditionResult": None,
+                "visualType": "stack",
+                "teacherEmotion": "surprised",
+                "stdoutSoFar": "",
+                "extra": {
+                    "value": popped,
+                    "storyBadge": "STACK POP ↓",
+                    "storyTitleEn": f"Popping '{popped}' off the Top of '{t_name}' (LIFO)!",
+                    "storyTitleTa": f"'{t_name}' Stack-இன் மேலிருந்து '{popped}' வெளியே எடுக்கப்படுகிறது!",
+                    "storyMode": True,
+                },
+            })
+            continue
+
+        m_deq = re.match(r"^(?:[\w<>]+\s+(\w+)\s*=\s*)?(\w+)\.(?:poll|remove)\(\)\s*;", stripped)
+        if m_deq:
+            assign_var, t_name = m_deq.group(1), m_deq.group(2)
+            lst = discovered_boxes.get(t_name)
+            removed = lst.pop(0) if isinstance(lst, list) and lst else "front"
+            discovered_types[t_name] = "queue"
+            changed = [t_name]
+            if assign_var:
+                discovered_boxes[assign_var] = removed
+                discovered_types[assign_var] = "int"
+                changed.append(assign_var)
+            steps.append({
+                "step": len(steps) + 1,
+                "line": line_no,
+                "codeLine": stripped,
+                "event": "QUEUE_DEQUEUE",
+                "expression": stripped,
+                "evaluatedResult": f"Removed {removed} from front",
+                "pointerName": None,
+                "pointerIndex": None,
+                "targetName": t_name,
+                "variables": copy.deepcopy(discovered_boxes),
+                "variableTypes": dict(discovered_types),
+                "changedVars": changed,
+                "conditionResult": None,
+                "visualType": "queue",
+                "teacherEmotion": "surprised",
+                "stdoutSoFar": "",
+                "extra": {
+                    "value": removed,
+                    "storyBadge": "SERVED FROM FRONT ←",
+                    "storyTitleEn": f"Serving '{removed}' from the Front of '{t_name}' (FIFO)!",
+                    "storyTitleTa": f"'{t_name}' வரிசையின் முன்புறத்திலிருந்து '{removed}' செல்கிறது!",
+                    "storyMode": True,
+                },
+            })
+            continue
+
+        # Variable / Collection creation
+        m_var = re.match(r"^(?:final\s+)?([\w<>\[\],\s]+?)\s+(\w+)\s*=\s*(.+?);$", stripped)
+        if m_var:
+            v_type, v_name, v_rhs = m_var.group(1).strip(), m_var.group(2).strip(), m_var.group(3).strip()
+            is_stack = "Stack<" in v_type or "new Stack" in v_rhs
+            is_queue = "Queue<" in v_type or "LinkedList<" in v_type or "ArrayDeque<" in v_type
+            is_map = "Map<" in v_type or "new HashMap" in v_rhs
+            is_set = "Set<" in v_type or "new HashSet" in v_rhs
+            is_arr_lit = v_rhs.startswith("{") and v_rhs.endswith("}")
+
+            ev_type = "VARIABLE_INITIALIZED"
+            vis_type = "variable"
+            badge = "BOX CREATED"
+            title_en = f"A Box Named '{v_name}' Appears!"
+            title_ta = f"'{v_name}' என்ற பெட்டி உருவானது!"
+
+            if is_stack:
+                discovered_boxes[v_name] = []
+                discovered_types[v_name] = "stack"
+                ev_type = "STACK_INITIALIZED"
+                vis_type = "stack"
+                badge = "STACK TOWER READY"
+                title_en = f"LIFO Stack Tower '{v_name}' Is Ready!"
+                title_ta = f"LIFO Stack கோபுரம் '{v_name}' தயாரானது!"
+            elif is_queue:
+                discovered_boxes[v_name] = []
+                discovered_types[v_name] = "queue"
+                ev_type = "QUEUE_INITIALIZED"
+                vis_type = "queue"
+                badge = "QUEUE LINE READY"
+                title_en = f"FIFO Queue Line '{v_name}' Is Ready!"
+                title_ta = f"FIFO Queue வரிசை '{v_name}' தயாரானது!"
+            elif is_map:
+                discovered_boxes[v_name] = []
+                discovered_types[v_name] = "hashmap"
+                vis_type = "hashmap"
+                badge = "HASHMAP READY"
+                title_en = f"Key-Value HashMap '{v_name}' Opens!"
+                title_ta = f"Key-Value HashMap '{v_name}' திறந்தது!"
+            elif is_set:
+                discovered_boxes[v_name] = []
+                discovered_types[v_name] = "hashset"
+                vis_type = "hashset"
+                badge = "HASHSET READY"
+                title_en = f"Unique HashSet '{v_name}' Opens!"
+                title_ta = f"தனித்துவமான HashSet '{v_name}' திறந்தது!"
+            elif is_arr_lit:
+                items = [x.strip().strip('"') for x in v_rhs[1:-1].split(",") if x.strip()]
+                discovered_boxes[v_name] = items
+                discovered_types[v_name] = "array"
+                ev_type = "ARRAY_INITIALIZED"
+                vis_type = "array"
+                badge = "ARRAY ROW CREATED"
+                title_en = f"Numbered Array Row '{v_name}' Appears!"
+                title_ta = f"எண்ணிட்ட Array வரிசை '{v_name}' உருவானது!"
+            else:
+                discovered_boxes[v_name] = v_rhs[:26]
+                discovered_types[v_name] = v_type.split("<")[0].strip()
+
+            steps.append({
+                "step": len(steps) + 1,
+                "line": line_no,
+                "codeLine": stripped,
+                "event": ev_type,
+                "expression": stripped,
+                "evaluatedResult": f"Created '{v_name}'" + ("" if (is_stack or is_queue or is_map or is_set) else f" ← {v_rhs[:28]}"),
                 "pointerName": None,
                 "pointerIndex": None,
                 "targetName": v_name,
-                "variables": dict(discovered_boxes),
+                "variables": copy.deepcopy(discovered_boxes),
                 "variableTypes": dict(discovered_types),
                 "changedVars": [v_name],
                 "conditionResult": None,
-                "visualType": "array" if is_arr_lit else "story",
+                "visualType": vis_type,
                 "teacherEmotion": "happy",
                 "stdoutSoFar": "",
                 "extra": {
-                    "storyBadge": "GOLDEN BOX CREATED",
-                    "storyTitleEn": f"A Golden Box Named '{v_name}' Appears!",
-                    "storyTitleTa": f"'{v_name}' என்ற தங்கப் பெட்டி உருவானது!",
+                    "storyBadge": badge,
+                    "storyTitleEn": title_en,
+                    "storyTitleTa": title_ta,
                     "storyMode": True,
                     "newValue": v_rhs[:28],
+                },
+            })
+            continue
+
+        # Live Stack / Queue / HashMap / HashSet visual operations!
+        m_push = re.match(r"^(\w+)\.push\(([^)]*)\)\s*;", stripped)
+        if m_push:
+            t_name, val = m_push.group(1), m_push.group(2).strip().strip('"')
+            discovered_boxes.setdefault(t_name, [])
+            if not isinstance(discovered_boxes[t_name], list):
+                discovered_boxes[t_name] = []
+            discovered_boxes[t_name].append(val)
+            discovered_types[t_name] = "stack"
+            steps.append({
+                "step": len(steps) + 1,
+                "line": line_no,
+                "codeLine": stripped,
+                "event": "STACK_PUSH",
+                "expression": stripped,
+                "evaluatedResult": f"Pushed {val} onto top",
+                "pointerName": None,
+                "pointerIndex": None,
+                "targetName": t_name,
+                "variables": copy.deepcopy(discovered_boxes),
+                "variableTypes": dict(discovered_types),
+                "changedVars": [t_name],
+                "conditionResult": None,
+                "visualType": "stack",
+                "teacherEmotion": "happy",
+                "stdoutSoFar": "",
+                "extra": {
+                    "value": val,
+                    "storyBadge": "STACK PUSH ↑",
+                    "storyTitleEn": f"Pushing '{val}' onto the Top of '{t_name}'!",
+                    "storyTitleTa": f"'{t_name}' Stack-இன் மேலே '{val}' சேர்க்கப்படுகிறது!",
+                    "storyMode": True,
+                },
+            })
+            continue
+
+        m_enq = re.match(r"^(\w+)\.(?:offer|add)\(([^)]*)\)\s*;", stripped)
+        if m_enq:
+            t_name, val = m_enq.group(1), m_enq.group(2).strip().strip('"')
+            discovered_boxes.setdefault(t_name, [])
+            if not isinstance(discovered_boxes[t_name], list):
+                discovered_boxes[t_name] = []
+            discovered_boxes[t_name].append(val)
+            kind = discovered_types.get(t_name, "queue")
+            if kind not in ("queue", "hashset", "array"):
+                discovered_types[t_name] = "queue"
+            steps.append({
+                "step": len(steps) + 1,
+                "line": line_no,
+                "codeLine": stripped,
+                "event": "QUEUE_ENQUEUE",
+                "expression": stripped,
+                "evaluatedResult": f"Added {val}",
+                "pointerName": None,
+                "pointerIndex": None,
+                "targetName": t_name,
+                "variables": copy.deepcopy(discovered_boxes),
+                "variableTypes": dict(discovered_types),
+                "changedVars": [t_name],
+                "conditionResult": None,
+                "visualType": discovered_types[t_name],
+                "teacherEmotion": "happy",
+                "stdoutSoFar": "",
+                "extra": {
+                    "value": val,
+                    "storyBadge": "ADDED TO LINE →",
+                    "storyTitleEn": f"Adding '{val}' to '{t_name}'!",
+                    "storyTitleTa": f"'{t_name}'-இல் '{val}' சேர்க்கப்படுகிறது!",
+                    "storyMode": True,
+                },
+            })
+            continue
+
+        m_put = re.match(r"^(\w+)\.put\(([^,]+),\s*([^)]+)\)\s*;", stripped)
+        if m_put:
+            t_name, k_val, v_val = m_put.group(1), m_put.group(2).strip(), m_put.group(3).strip()
+            discovered_boxes.setdefault(t_name, [])
+            if not isinstance(discovered_boxes[t_name], list):
+                discovered_boxes[t_name] = []
+            entry = f"{k_val} → {v_val}"
+            discovered_boxes[t_name].append(entry)
+            discovered_types[t_name] = "hashmap"
+            steps.append({
+                "step": len(steps) + 1,
+                "line": line_no,
+                "codeLine": stripped,
+                "event": "VARIABLE_UPDATED",
+                "expression": stripped,
+                "evaluatedResult": f"Stored ({k_val} → {v_val})",
+                "pointerName": None,
+                "pointerIndex": None,
+                "targetName": t_name,
+                "variables": copy.deepcopy(discovered_boxes),
+                "variableTypes": dict(discovered_types),
+                "changedVars": [t_name],
+                "conditionResult": None,
+                "visualType": "hashmap",
+                "teacherEmotion": "happy",
+                "stdoutSoFar": "",
+                "extra": {
+                    "storyBadge": "KEY → VALUE STORED",
+                    "storyTitleEn": f"Storing '{k_val} → {v_val}' Inside HashMap '{t_name}'!",
+                    "storyTitleTa": f"'{t_name}' HashMap-இல் '{k_val} → {v_val}' சேமிக்கப்படுகிறது!",
+                    "storyMode": True,
                 },
             })
             continue

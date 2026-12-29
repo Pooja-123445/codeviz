@@ -179,3 +179,35 @@ public class Main {
     assert "O(1)" in dp["approachNote"]
 
 
+def test_story_blueprint_visualizes_stack_push_pop_and_hashmap():
+    from app.story_blueprint import build_story_blueprint
+
+    code = """import java.util.Stack;
+import java.util.HashMap;
+public class Main {
+    public static void main(String[] args) {
+        Stack<Integer> stack = new Stack<>();
+        stack.push(10);
+        stack.push(20);
+        int top = stack.pop();
+        HashMap<Integer, Integer> map = new HashMap<>();
+        map.put(1, 100);
+        System.out.println(top);
+    }
+}"""
+    bp = build_story_blueprint(code)
+    assert bp is not None
+    events = [s["event"] for s in bp["steps"]]
+    assert "STACK_INITIALIZED" in events
+    assert events.count("STACK_PUSH") == 2
+    assert "STACK_POP" in events
+    push_20 = [s for s in bp["steps"] if s["event"] == "STACK_PUSH" and s["extra"].get("value") == "20"][0]
+    assert push_20["variables"]["stack"] == ["10", "20"]
+    assert push_20["variableTypes"]["stack"] == "stack"
+    pop_step = [s for s in bp["steps"] if s["event"] == "STACK_POP"][0]
+    assert pop_step["variables"]["stack"] == ["10"]
+    map_put = [s for s in bp["steps"] if s["event"] == "VARIABLE_UPDATED" and s["variableTypes"].get("map") == "hashmap" and "1 → 100" in s["variables"].get("map", [])]
+    assert len(map_put) == 1
+
+
+
