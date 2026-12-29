@@ -151,23 +151,6 @@ export default function ClassroomPage() {
     }
   }, [totalSteps]);
 
-  // Auto-play timer (disabled while Virtual Board modal or Quiz is open)
-  useEffect(() => {
-    if (!isPlaying || boardOpen || quizOpen || totalSteps === 0) return;
-    const intervalMs = Math.max(450, Math.round((voiceEnabled ? 3400 : 1500) / speed));
-    const id = setInterval(() => {
-      setStepIndex((prev) => {
-        if (prev >= totalSteps - 1) {
-          setIsPlaying(false);
-          setLessonEnded(true);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, intervalMs);
-    return () => clearInterval(id);
-  }, [isPlaying, boardOpen, quizOpen, speed, totalSteps, voiceEnabled]);
-
   useEffect(() => {
     if (boardOpen) return;
     setTeacherEmotionOverride(null);
@@ -189,15 +172,77 @@ export default function ClassroomPage() {
       ? `Step ${currentStep.step} on line ${currentStep.line}: ${currentStep.expression}`
       : '');
 
-  // Speak automatically when voiceEnabled is ON and step or language changes (not while Virtual Board speaks)
+  // Speech-driven step advancement for main Classroom view:
+  // NEVER cuts off a sentence halfway — waits for utter.onend + 650ms pause when Voice is ON,
+  // or a comfortable sentence-length reading duration when Voice is OFF.
   useEffect(() => {
-    if (boardOpen || !voiceEnabled || !spokenText) return;
-    speakText(spokenText, language, {
-      rate: Math.min(1.25, Math.max(0.85, speed)),
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
-    });
-  }, [boardOpen, voiceEnabled, stepIndex, language, spokenText, speed]);
+    if (boardOpen || quizOpen || totalSteps === 0) return;
+
+    let cancelled = false;
+    let pauseTimer = null;
+
+    const advanceToNext = () => {
+      if (cancelled || !isPlaying) return;
+      pauseTimer = setTimeout(() => {
+        if (cancelled) return;
+        setStepIndex((prev) => {
+          if (prev >= totalSteps - 1) {
+            setIsPlaying(false);
+            setLessonEnded(true);
+            return prev;
+          }
+          return prev + 1;
+        });
+      }, 650);
+    };
+
+    if (voiceEnabled && spokenText && isSpeechSupported()) {
+      let advanced = false;
+      const safetyMs = Math.round((spokenText.length * 140 + 4000) / speed);
+      const safeAdvance = () => {
+        if (advanced || cancelled) return;
+        advanced = true;
+        setIsSpeaking(false);
+        advanceToNext();
+      };
+      const safetyTimer = setTimeout(safeAdvance, safetyMs);
+      speakText(spokenText, language, {
+        rate: Math.min(1.2, Math.max(0.82, speed)),
+        onStart: () => {
+          if (!cancelled) setIsSpeaking(true);
+        },
+        onEnd: () => {
+          clearTimeout(safetyTimer);
+          safeAdvance();
+        },
+      });
+      return () => {
+        cancelled = true;
+        clearTimeout(safetyTimer);
+        if (pauseTimer) clearTimeout(pauseTimer);
+      };
+    }
+
+    if (isPlaying) {
+      const readingMs = Math.max(2200, Math.round((spokenText.length * 42 + 1600) / speed));
+      pauseTimer = setTimeout(() => {
+        if (cancelled) return;
+        setStepIndex((prev) => {
+          if (prev >= totalSteps - 1) {
+            setIsPlaying(false);
+            setLessonEnded(true);
+            return prev;
+          }
+          return prev + 1;
+        });
+      }, readingMs);
+    }
+
+    return () => {
+      cancelled = true;
+      if (pauseTimer) clearTimeout(pauseTimer);
+    };
+  }, [boardOpen, quizOpen, isPlaying, voiceEnabled, stepIndex, language, spokenText, speed, totalSteps]);
 
   // Scroll-to-Explain IntersectionObserver inside the Step Story Timeline.
   // ONLY reacts right after a real user scroll inside the timeline — never snaps Next/Play back to Step 1!

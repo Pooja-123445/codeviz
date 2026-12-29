@@ -126,13 +126,13 @@ export default function VirtualBoardModal({
     setQuizRevealed(false);
   }, [stepIndex]);
 
-  // Live chalk typewriter effect
+  // Live chalk typewriter effect — writes every single character completely before moving on
   useEffect(() => {
     if (!open || !chalkLineFull) return;
     setTypedText('');
     let idx = 0;
     playChalkSound();
-    const charDelay = Math.max(12, Math.round(24 / speed));
+    const charDelay = Math.max(10, Math.round(20 / speed));
     const timer = setInterval(() => {
       idx += 1;
       setTypedText(chalkLineFull.slice(0, idx));
@@ -142,34 +142,100 @@ export default function VirtualBoardModal({
     return () => clearInterval(timer);
   }, [open, chalkLineFull, speed]);
 
-  // Speak aloud while teaching
+  // Speech-driven step advancement:
+  // NEVER cuts off Prof. Viz mid-sentence! When Voice ON, waits until utter.onend + 650ms pause.
+  // When Voice OFF, waits long enough for the student to read the entire explanation + chalk line.
   useEffect(() => {
-    if (!open || !voiceOn || !spokenLine) return;
+    if (!open || totalSteps === 0) return;
     if (quizMode && predictionChallenge && !quizRevealed) return;
-    speakText(spokenLine, language, {
-      rate: Math.min(1.2, Math.max(0.82, speed)),
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
-    });
-  }, [open, voiceOn, stepIndex, language, spokenLine, speed, quizMode, quizRevealed, predictionChallenge]);
 
-  // Continuous A → Z auto-play progression
-  useEffect(() => {
-    if (!open || !isPlaying || totalSteps === 0) return;
-    if (quizMode && predictionChallenge && !quizRevealed) return;
-    const ms = Math.max(1500, Math.round((voiceOn ? 4600 : 2200) / speed));
-    const id = setInterval(() => {
-      setStepIndex((prev) => {
-        if (prev >= totalSteps - 1) {
-          setIsPlaying(false);
-          setBoardEnded(true);
-          return prev;
-        }
-        return prev + 1;
+    let cancelled = false;
+    let pauseTimer = null;
+
+    const advanceToNext = () => {
+      if (cancelled || !isPlaying) return;
+      pauseTimer = setTimeout(() => {
+        if (cancelled) return;
+        setStepIndex((prev) => {
+          if (prev >= totalSteps - 1) {
+            setIsPlaying(false);
+            setBoardEnded(true);
+            return prev;
+          }
+          return prev + 1;
+        });
+      }, 650);
+    };
+
+    if (voiceOn && spokenLine && isSpeechSupported()) {
+      const charCount = Math.max(chalkLineFull.length, spokenLine.length);
+      const typingMs = Math.max(10, Math.round(20 / speed)) * chalkLineFull.length + 400;
+      const safetyFallbackMs = Math.max(typingMs, Math.round((charCount * 140 + 4000) / speed));
+      let advanced = false;
+      const safeAdvance = () => {
+        if (advanced || cancelled) return;
+        advanced = true;
+        setIsSpeaking(false);
+        // Ensure chalk writing has finished too
+        const waitLeft = Math.max(0, typingMs - 1200);
+        setTimeout(advanceToNext, waitLeft > 0 && !isPlaying ? 0 : Math.min(waitLeft, 600));
+      };
+
+      const safetyTimer = setTimeout(safeAdvance, safetyFallbackMs);
+      speakText(spokenLine, language, {
+        rate: Math.min(1.18, Math.max(0.8, speed)),
+        onStart: () => {
+          if (!cancelled) setIsSpeaking(true);
+        },
+        onEnd: () => {
+          clearTimeout(safetyTimer);
+          safeAdvance();
+        },
       });
-    }, ms);
-    return () => clearInterval(id);
-  }, [open, isPlaying, voiceOn, speed, totalSteps, quizMode, quizRevealed, predictionChallenge, setStepIndex]);
+
+      return () => {
+        cancelled = true;
+        clearTimeout(safetyTimer);
+        if (pauseTimer) clearTimeout(pauseTimer);
+      };
+    }
+
+    // Muted / no speech: comfortable reading duration scaled to full sentence length
+    if (isPlaying) {
+      const typingMs = Math.max(10, Math.round(20 / speed)) * chalkLineFull.length;
+      const readingMs = Math.max(typingMs + 900, Math.round((spokenLine.length * 48 + 1800) / speed));
+      pauseTimer = setTimeout(() => {
+        if (cancelled) return;
+        setStepIndex((prev) => {
+          if (prev >= totalSteps - 1) {
+            setIsPlaying(false);
+            setBoardEnded(true);
+            return prev;
+          }
+          return prev + 1;
+        });
+      }, readingMs);
+    }
+
+    return () => {
+      cancelled = true;
+      if (pauseTimer) clearTimeout(pauseTimer);
+    };
+  }, [
+    open,
+    isPlaying,
+    voiceOn,
+    stepIndex,
+    language,
+    spokenLine,
+    chalkLineFull,
+    speed,
+    totalSteps,
+    quizMode,
+    quizRevealed,
+    predictionChallenge,
+    setStepIndex,
+  ]);
 
   function reTeachFromLine(lineNum) {
     const idx = steps.findIndex((s) => s.line === Number(lineNum));
