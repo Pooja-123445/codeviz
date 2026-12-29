@@ -146,3 +146,36 @@ def test_advanced_binary_tree_uses_story_blueprint_mode():
     assert data["totalSteps"] >= 5
     assert data["storyNote"] is not None
 
+
+def test_program_intent_detection_and_security_headers():
+    resp = client.post("/execute", json={
+        "sourceCode": SAMPLE_MAX_ARRAY,
+        "questionText": "",
+    })
+    assert resp.status_code == 200
+    assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+    assert resp.headers.get("X-Frame-Options") == "DENY"
+    data = resp.json()
+    dp = data.get("detectedProgram")
+    assert dp is not None
+    assert dp["detectedTopic"] == "Arrays"
+    assert "max" in dp["detectedTitle"].lower()
+    assert "arr[0]" in dp["gentleTip"]
+
+
+def test_program_intent_hashmap_detection():
+    hm_code = """import java.util.HashMap;
+public class Main {
+    public static void main(String[] args) {
+        HashMap<Integer, Integer> map = new HashMap<>();
+        map.put(1, 2);
+        System.out.println(map.get(1));
+    }
+}"""
+    resp = client.post("/execute", json={"sourceCode": hm_code})
+    assert resp.status_code == 200
+    dp = resp.json()["detectedProgram"]
+    assert dp["detectedTopic"] == "HashMap"
+    assert "O(1)" in dp["approachNote"]
+
+

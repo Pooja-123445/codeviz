@@ -9,6 +9,8 @@ import StudioPage from './pages/StudioPage';
 import ProcessingPage from './pages/ProcessingPage';
 import ReportPage from './pages/ReportPage';
 import ClassroomPage from './pages/ClassroomPage';
+import PracticePage from './pages/PracticePage';
+import DictionaryPage from './pages/DictionaryPage';
 
 export default function App() {
   return (
@@ -22,6 +24,8 @@ export default function App() {
               <Route path="/auth" element={<AuthPage />} />
               <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/studio" element={<StudioPage />} />
+              <Route path="/practice" element={<PracticePage />} />
+              <Route path="/dictionary" element={<DictionaryPage />} />
               <Route path="/processing" element={<ProcessingPage />} />
               <Route path="/report" element={<ReportPage />} />
               <Route path="/classroom" element={<ClassroomPage />} />

@@ -64,15 +64,16 @@ export default function ProfViz({
     }
   };
 
-  // Arm / pointer animation based on state
-  const pointerAnimate =
-    safeEmotion === 'celebrating'
-      ? { rotate: [-14, -30, -14], y: [0, -6, 0] }
-      : safeEmotion === 'explaining'
-      ? { rotate: [0, -8, 0] }
-      : safeEmotion === 'thinking'
-      ? { rotate: 18 }
-      : { rotate: 0 };
+  // Arm / chalk piece animation based on state
+  const pointerAnimate = isSpeaking
+    ? { rotate: [-6, -24, -10, -26, -6], y: [0, -5, -1, -6, 0] }
+    : safeEmotion === 'celebrating'
+    ? { rotate: [-14, -30, -14], y: [0, -6, 0] }
+    : safeEmotion === 'explaining'
+    ? { rotate: [0, -10, 0] }
+    : safeEmotion === 'thinking'
+    ? { rotate: 18 }
+    : { rotate: 0 };
 
   return (
     <div className="inline-flex flex-col items-center select-none">
@@ -130,15 +131,37 @@ export default function ProfViz({
         <path d="M 91 140 L 100 144 L 91 149 Z M 109 140 L 100 144 L 109 149 Z" fill="#F59E0B" stroke="#92400E" strokeWidth="1.5" />
         <circle cx="100" cy="144.5" r="3" fill="#D97706" />
 
-        {/* Left arm with wooden pointer stick */}
+        {/* Left arm holding white chalk piece + writing dust */}
         <motion.g
           style={{ transformOrigin: '140px 148px' }}
           animate={pointerAnimate}
-          transition={{ repeat: Infinity, duration: 2.2, ease: 'easeInOut' }}
+          transition={{ repeat: Infinity, duration: isSpeaking ? 1.15 : 2.2, ease: 'easeInOut' }}
         >
           <path d="M 138 146 L 166 124" stroke="#0F766E" strokeWidth="16" strokeLinecap="round" />
-          <line x1="166" y1="124" x2="188" y2="86" stroke="#B45309" strokeWidth="5" strokeLinecap="round" />
-          <circle cx="188" cy="86" r="4" fill="#FBBF24" />
+          {/* Wooden chalk holder / white chalk stick */}
+          <line x1="166" y1="124" x2="188" y2="92" stroke="#F8FAFC" strokeWidth="7" strokeLinecap="round" />
+          <line x1="166" y1="124" x2="175" y2="111" stroke="#FBBF24" strokeWidth="7" strokeLinecap="round" />
+          <circle cx="189" cy="90" r="3" fill="#FFFFFF" opacity="0.95" />
+          {isSpeaking && (
+            <>
+              <motion.circle
+                cx="194"
+                cy="84"
+                r="2.2"
+                fill="#FFFFFF"
+                animate={{ opacity: [0.9, 0], y: [0, -8], x: [0, 4] }}
+                transition={{ repeat: Infinity, duration: 0.7 }}
+              />
+              <motion.circle
+                cx="184"
+                cy="82"
+                r="1.8"
+                fill="#FEF08A"
+                animate={{ opacity: [0.9, 0], y: [0, -6], x: [0, -4] }}
+                transition={{ repeat: Infinity, duration: 0.9 }}
+              />
+            </>
+          )}
           <circle cx="166" cy="124" r="9" fill="#F6C8A4" stroke="#1E293B" strokeWidth="2" />
         </motion.g>
 

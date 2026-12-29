@@ -31,8 +31,9 @@ export default function Navbar() {
         <nav className="hidden items-center gap-1 md:flex">
           {[
             { to: '/dashboard', label: language === 'ta' ? 'டாஷ்போர்ட்' : 'Dashboard' },
-            { to: '/studio', label: language === 'ta' ? 'கோட் ஸ்டுடியோ' : 'Code Studio' },
-            { to: '/report', label: language === 'ta' ? 'பகுப்பாய்வு' : 'Report' },
+            { to: '/studio', label: language === 'ta' ? 'ஸ்டுடியோ' : 'Studio' },
+            { to: '/practice', label: language === 'ta' ? 'DSA பயிற்சி' : 'Practice' },
+            { to: '/dictionary', label: language === 'ta' ? 'அகராதி' : 'Syntax' },
             { to: '/classroom', label: language === 'ta' ? 'வகுப்பறை' : 'Classroom' },
           ].map((item) => (
             <Link

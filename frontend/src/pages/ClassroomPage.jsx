@@ -33,7 +33,7 @@ import {
   executeJavaSubmission,
   requestTeacherExplanations,
 } from '../services/api';
-import { isSpeechSupported, speakText, stopSpeaking } from '../utils/speech';
+import { isSpeechSupported, playChalkSound, speakText, stopSpeaking } from '../utils/speech';
 import ProfViz from '../classroom/ProfViz';
 import ExecutionVisualizer from '../visualizations/ExecutionVisualizer';
 
@@ -147,7 +147,8 @@ export default function ClassroomPage() {
   useEffect(() => {
     setTeacherEmotionOverride(null);
     setSelectedLineNote(null);
-  }, [stepIndex]);
+    if (voiceEnabled || bottomTab === 'chalk') playChalkSound();
+  }, [stepIndex, voiceEnabled, bottomTab]);
 
   // Stop speech on unmount
   useEffect(() => () => stopSpeaking(), []);
@@ -444,6 +445,23 @@ export default function ClassroomPage() {
         </div>
       </div>
 
+      {analysisResult?.detectedProgram && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/80 px-4 py-2.5 text-xs text-indigo-950 shadow-sm">
+          <span>
+            <strong>{isTa ? 'கண்டறியப்பட்ட நிரல்:' : 'Auto-Detected Program:'}</strong>{' '}
+            {isTa
+              ? analysisResult.detectedProgram.detectedTitleTa
+              : analysisResult.detectedProgram.detectedTitle}{' '}
+            <span className="ml-1 rounded-full bg-indigo-200/70 px-2 py-0.5 text-[10px] font-bold text-indigo-900">
+              {analysisResult.detectedProgram.detectedTopic}
+            </span>
+          </span>
+          <span className="text-[11px] font-semibold text-indigo-800">
+            💡 {analysisResult.detectedProgram.gentleTip}
+          </span>
+        </div>
+      )}
+
       {analysisResult?.storyNote && (
         <div className="mb-4 flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-sm">
           <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
@@ -614,6 +632,25 @@ export default function ClassroomPage() {
                     </div>
                   )}
 
+                  {/* What Happens Next? Live Preview */}
+                  {steps[stepIndex + 1] && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-primary-300 bg-primary-50/50 px-3 py-2 text-[11px]">
+                      <span className="font-bold text-primary-800">
+                        ⏭ {isTa ? 'அடுத்து என்ன நடக்கும்?' : 'What Happens Next?'}:{' '}
+                        <code className="font-mono font-semibold text-ink">
+                          Line {steps[stepIndex + 1].line}: {steps[stepIndex + 1].expression}
+                        </code>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => jumpToStep(stepIndex + 1)}
+                        className="font-extrabold text-primary-700 hover:underline"
+                      >
+                        {isTa ? 'செல் →' : 'Jump →'}
+                      </button>
+                    </div>
+                  )}
+
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -743,6 +780,21 @@ export default function ClassroomPage() {
               <Table2 className="h-4 w-4" />
               {isTa ? 'Dry Run அட்டவணை' : 'Live Dry Run Table'}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBottomTab('chalk');
+                playChalkSound();
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                bottomTab === 'chalk'
+                  ? 'bg-emerald-700 text-white shadow'
+                  : 'bg-canvas text-slate-600 hover:text-ink'
+              }`}
+            >
+              <Sparkles className="h-4 w-4" />
+              {isTa ? 'கரும்பலகை (Chalkboard)' : 'Chalkboard Dry Run'}
+            </button>
           </div>
 
           {bottomTab === 'scroll' && (
@@ -758,7 +810,35 @@ export default function ClassroomPage() {
           )}
         </div>
 
-        {bottomTab === 'scroll' ? (
+        {bottomTab === 'chalk' ? (
+          <div className="chalkboard-grid max-h-[360px] overflow-y-auto rounded-2xl border-[5px] border-amber-900/60 p-5 font-mono text-xs text-amber-50 shadow-inner">
+            <p className="mb-3 border-b border-white/15 pb-2 text-sm font-bold text-yellow-200">
+              ✏️ Prof. Viz Chalkboard — Step-by-Step Dry Run (Lines Written So Far: {stepIndex + 1}/{totalSteps})
+            </p>
+            <div className="space-y-2">
+              {steps.slice(0, stepIndex + 1).map((st, idx) => (
+                <motion.div
+                  key={st.step}
+                  initial={{ opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ duration: 0.2 }}
+                  onClick={() => jumpToStep(idx)}
+                  className={`cursor-pointer rounded-lg px-3 py-2 ${
+                    idx === stepIndex
+                      ? 'bg-white/15 text-yellow-200 ring-1 ring-yellow-300/60'
+                      : 'text-slate-200 hover:bg-white/5'
+                  }`}
+                >
+                  <span className="mr-2 font-bold text-emerald-300">[{st.step}] L{st.line}:</span>
+                  <span>{st.expression}</span>
+                  {st.evaluatedResult && (
+                    <span className="ml-2 text-amber-300">⇒ {st.evaluatedResult}</span>
+                  )}
+                </motion.div>
+              ))}
+            </div>
+          </div>
+        ) : bottomTab === 'scroll' ? (
           <div
             ref={scrollContainerRef}
             className="max-h-[340px] space-y-3 overflow-y-auto pr-2"
@@ -932,7 +1012,23 @@ export default function ClassroomPage() {
                         {msg.text}
                       </div>
                     ) : (
-                      <div className="max-w-[95%] space-y-2 rounded-2xl rounded-tl-sm border border-ink/10 bg-canvas p-4 text-xs text-ink">
+                      <div className="max-w-[95%] space-y-2 rounded-2xl rounded-tl-sm border border-amber-300/70 bg-gradient-to-br from-amber-50 to-white p-4 text-xs text-ink shadow-sm">
+                        {/* Animated Golden Box Visual Snapshot inside Doubt Reply */}
+                        {currentStep?.variables && Object.keys(currentStep.variables).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 rounded-xl bg-slate-900 p-2.5">
+                            {Object.entries(currentStep.variables).map(([k, v]) => (
+                              <motion.div
+                                key={k}
+                                initial={{ scale: 0.85, opacity: 0 }}
+                                animate={{ scale: 1, opacity: 1 }}
+                                className="rounded-lg border border-amber-400/70 bg-amber-400/20 px-2 py-1 font-mono text-[10px] font-bold text-amber-100"
+                              >
+                                <span className="text-amber-300">{k}</span> ={' '}
+                                {Array.isArray(v) ? `[${v.join(',')}]` : String(v)}
+                              </motion.div>
+                            ))}
+                          </div>
+                        )}
                         <p className="text-sm font-semibold leading-relaxed">{msg.data.answer}</p>
                         {msg.data.whyNeeded && (
                           <p className="text-slate-700">

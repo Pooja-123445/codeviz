@@ -10,6 +10,7 @@ const STORAGE_KEYS = {
   HISTORY: 'codeviz_history',
   SAVED: 'codeviz_saved',
   GAMIFICATION: 'codeviz_gamification',
+  SOLVED: 'codeviz_solved_problems',
 };
 
 const DEFAULT_GAMIFICATION = {
@@ -55,6 +56,9 @@ export function AppProvider({ children }) {
   const [gamification, setGamification] = useState(() =>
     readJson(STORAGE_KEYS.GAMIFICATION, DEFAULT_GAMIFICATION)
   );
+  const [solvedProblems, setSolvedProblems] = useState(() =>
+    readJson(STORAGE_KEYS.SOLVED, [])
+  );
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.LANG, language);
@@ -76,6 +80,14 @@ export function AppProvider({ children }) {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.GAMIFICATION, JSON.stringify(gamification));
   }, [gamification]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.SOLVED, JSON.stringify(solvedProblems));
+  }, [solvedProblems]);
+
+  const markProblemSolved = useCallback((problemId) => {
+    setSolvedProblems((prev) => (prev.includes(problemId) ? prev : [...prev, problemId]));
+  }, []);
 
   const awardXp = useCallback((amount, badgeId = null) => {
     const today = new Date().toISOString().slice(0, 10);
@@ -155,6 +167,8 @@ export function AppProvider({ children }) {
     markLessonCompleted,
     gamification,
     awardXp,
+    solvedProblems,
+    markProblemSolved,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

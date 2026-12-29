@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from app.java_subset_tracer import JavaSubsetTracer, detect_static_issues, estimate_complexity, run_test_cases
 from app.story_blueprint import build_story_blueprint
+from app.program_analyzer import analyze_program_intent
 
 app = FastAPI(title="CodeViz Execution Service", version="1.0.0")
 
@@ -31,9 +32,19 @@ app.add_middleware(
     allow_origins=[o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000,http://localhost:8080").split(",") if o.strip()],
     allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS", "HEAD"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-XSS-Protection"] = "0"
+    return response
 
 EXECUTION_TIMEOUT_SEC = max(float(os.getenv("EXECUTION_TIMEOUT_MS", "12000")) / 1000.0, 10.0)
 MAX_OUTPUT_BYTES = int(os.getenv("EXECUTION_MAX_OUTPUT_BYTES", "16384"))
@@ -308,6 +319,7 @@ def execute_code(req: ExecuteRequest):
             })
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    detected_program = analyze_program_intent(req.sourceCode, req.questionText or "")
 
     return {
         "compilationSuccess": compilation_success,
@@ -323,5 +335,6 @@ def execute_code(req: ExecuteRequest):
         "totalSteps": len(active_steps),
         "traceSource": trace_source,
         "storyNote": story_note,
+        "detectedProgram": detected_program,
         "jdkAvailable": jdk_available,
     }
