@@ -270,7 +270,11 @@ def execute_code(req: ExecuteRequest):
         exit_code = jdk_result["exitCode"]
         issues = jdk_result["issues"]
         trace_source = "LOCAL_JDK_WITH_AST_TRACE"
-        if compilation_success and not active_steps:
+        subset_failed_unsupported = (
+            not trace_res["runtimeSuccess"]
+            and "Unsupported" in (trace_res.get("stderr") or "")
+        )
+        if compilation_success and (not active_steps or subset_failed_unsupported):
             bp = build_story_blueprint(req.sourceCode)
             if bp:
                 active_steps = bp["steps"]

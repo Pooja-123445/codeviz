@@ -13,27 +13,34 @@ import {
   CheckCircle2,
   XCircle,
   Brain,
+  Award,
+  MessageCircleQuestion,
 } from 'lucide-react';
 import ProfViz from './ProfViz';
+import ExecutionVisualizer from '../visualizations/ExecutionVisualizer';
 import { isSpeechSupported, playChalkSound, speakText, stopSpeaking } from '../utils/speech';
 
 /**
- * VirtualBoardModal — Full-screen Virtual Chalkboard Theatre!
- * Prof. Viz physically glides beside the chalkboard holding white chalk,
- * writes every executed Java line & dry-run note character-by-character,
- * speaks aloud in English or Tamil, and offers a unique "Predict Next Step!"
- * interactive mini-quiz derived strictly from the verified trace.
+ * VirtualBoardModal — Full-screen Real Classroom Theatre!
+ * - Auto-starts teaching the ENTIRE program from Step 1 → Final Step (A → Z).
+ * - Shows side-by-side clickable Java source code (click any line to re-teach from there → end).
+ * - Writes every step in animated chalk with chalk tap audio & speaks aloud in EN / Tamil.
+ * - Renders the full Golden Box Visual Stage (arrays, pointers, decision gates, memory chests).
+ * - Finishes with a real classroom "Lesson Complete! Any Doubts?" check-in + 5-Question Quiz.
  */
 export default function VirtualBoardModal({
   open,
   onClose,
   steps = [],
   explanations = [],
+  sourceCode = '',
   stepIndex,
   setStepIndex,
   language,
   onToggleLanguage,
   onAwardXp,
+  onOpenQuiz,
+  onAskDoubt,
 }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
@@ -43,10 +50,12 @@ export default function VirtualBoardModal({
   const [quizMode, setQuizMode] = useState(false);
   const [quizGuess, setQuizGuess] = useState(null);
   const [quizRevealed, setQuizRevealed] = useState(false);
+  const [boardEnded, setBoardEnded] = useState(false);
 
   const isTa = language === 'ta';
   const totalSteps = steps.length;
   const currentStep = steps[Math.min(stepIndex, Math.max(0, totalSteps - 1))] || null;
+  const sourceLines = useMemo(() => (sourceCode || '').split('\n'), [sourceCode]);
 
   const activeExpObj = explanations.find((e) => e.step === currentStep?.step);
   const locExp = activeExpObj ? activeExpObj[language] || activeExpObj.en : null;
@@ -62,7 +71,20 @@ export default function VirtualBoardModal({
       ? `Step ${currentStep.step}, line ${currentStep.line}. ${currentStep.expression}.`
       : '');
 
-  // Build verified Predict-Before-Run options strictly from the real trace step
+  // Auto-start teaching A → Z immediately whenever the Virtual Board opens!
+  useEffect(() => {
+    if (open && totalSteps > 0) {
+      setBoardEnded(false);
+      if (stepIndex >= totalSteps - 1) setStepIndex(0);
+      setIsPlaying(true);
+    } else if (!open) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      setIsPlaying(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, totalSteps]);
+
   const predictionChallenge = useMemo(() => {
     if (!currentStep) return null;
     if (currentStep.event === 'CONDITION_EVALUATED' && typeof currentStep.conditionResult === 'boolean') {
@@ -77,43 +99,40 @@ export default function VirtualBoardModal({
     if (currentStep.event === 'VARIABLE_UPDATED' && typeof currentStep.extra?.newValue === 'number') {
       const ans = currentStep.extra.newValue;
       const opts = Array.from(new Set([String(ans), String(ans + 1), String(Math.max(0, ans - 1))]));
-      // Keep deterministic order shifted by step number so answer isn't always first
       const rot = currentStep.step % opts.length;
-      const rotated = [...opts.slice(rot), ...opts.slice(0, rot)];
       return {
         prompt: isTa
           ? `இந்த வரிக்குப் பிறகு '${currentStep.targetName}' மதிப்பு என்னவாக இருக்கும்?`
           : `What will '${currentStep.targetName}' become after this line?`,
-        options: rotated,
+        options: [...opts.slice(rot), ...opts.slice(0, rot)],
         answer: String(ans),
       };
     }
     return null;
   }, [currentStep, isTa]);
 
-  // Reset quiz when step changes
   useEffect(() => {
     setQuizGuess(null);
     setQuizRevealed(false);
   }, [stepIndex]);
 
-  // Typewriter chalk-writing animation for the active line
+  // Live chalk typewriter effect
   useEffect(() => {
     if (!open || !chalkLineFull) return;
     setTypedText('');
     let idx = 0;
     playChalkSound();
-    const charDelay = Math.max(12, Math.round(28 / speed));
+    const charDelay = Math.max(12, Math.round(24 / speed));
     const timer = setInterval(() => {
       idx += 1;
       setTypedText(chalkLineFull.slice(0, idx));
-      if (idx % 12 === 0 && idx < chalkLineFull.length) playChalkSound();
+      if (idx % 14 === 0 && idx < chalkLineFull.length) playChalkSound();
       if (idx >= chalkLineFull.length) clearInterval(timer);
     }, charDelay);
     return () => clearInterval(timer);
   }, [open, chalkLineFull, speed]);
 
-  // Prof. Viz voice narration when modal is open
+  // Speak aloud while teaching
   useEffect(() => {
     if (!open || !voiceOn || !spokenLine) return;
     if (quizMode && predictionChallenge && !quizRevealed) return;
@@ -124,15 +143,16 @@ export default function VirtualBoardModal({
     });
   }, [open, voiceOn, stepIndex, language, spokenLine, speed, quizMode, quizRevealed, predictionChallenge]);
 
-  // Auto-play progression
+  // Continuous A → Z auto-play progression
   useEffect(() => {
     if (!open || !isPlaying || totalSteps === 0) return;
     if (quizMode && predictionChallenge && !quizRevealed) return;
-    const ms = Math.max(1600, Math.round((voiceOn ? 4600 : 2400) / speed));
+    const ms = Math.max(1500, Math.round((voiceOn ? 4600 : 2200) / speed));
     const id = setInterval(() => {
       setStepIndex((prev) => {
         if (prev >= totalSteps - 1) {
           setIsPlaying(false);
+          setBoardEnded(true);
           return prev;
         }
         return prev + 1;
@@ -141,49 +161,44 @@ export default function VirtualBoardModal({
     return () => clearInterval(id);
   }, [open, isPlaying, voiceOn, speed, totalSteps, quizMode, quizRevealed, predictionChallenge, setStepIndex]);
 
-  // Stop speech when closed
-  useEffect(() => {
-    if (!open) {
-      stopSpeaking();
-      setIsSpeaking(false);
-      setIsPlaying(false);
-    }
-  }, [open]);
+  function reTeachFromLine(lineNum) {
+    const idx = steps.findIndex((s) => s.line === Number(lineNum));
+    setStepIndex(idx >= 0 ? idx : 0);
+    setBoardEnded(false);
+    setIsPlaying(true);
+  }
 
   function handleGuess(opt) {
     if (quizRevealed || !predictionChallenge) return;
     setQuizGuess(opt);
     setQuizRevealed(true);
-    if (opt === predictionChallenge.answer) {
-      onAwardXp?.(15);
-    }
+    if (opt === predictionChallenge.answer) onAwardXp?.(15);
   }
 
   if (!open || !currentStep) return null;
 
-  // Vertical glide position so Prof. Viz moves gently as the board fills up
-  const writtenCount = Math.min(stepIndex, 6);
-  const teacherYOffset = writtenCount * 10;
+  const uniqueLines = Array.from(new Set(steps.map((s) => s.line)));
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-5">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-2 backdrop-blur-sm sm:p-4">
         <motion.div
-          initial={{ scale: 0.94, opacity: 0 }}
+          initial={{ scale: 0.95, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
-          exit={{ scale: 0.94, opacity: 0 }}
-          className="flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border-[6px] border-amber-900/70 bg-[#11202B] text-white shadow-2xl"
+          exit={{ scale: 0.95, opacity: 0 }}
+          className="flex h-[94vh] w-full max-w-[1400px] flex-col overflow-hidden rounded-3xl border-[6px] border-amber-900/70 bg-[#10202B] text-white shadow-2xl"
         >
           {/* Top Theatre Header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/60 px-5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/70 px-5 py-3">
             <div className="flex items-center gap-2.5">
               <Sparkles className="h-5 w-5 text-amber-300" />
               <div>
                 <h2 className="text-sm font-extrabold text-amber-200 sm:text-base">
-                  {isTa ? 'மெய்நிகர் கரும்பலகை வகுப்பறை' : 'Prof. Viz Virtual Chalkboard Theatre'}
+                  {isTa ? 'மெய்நிகர் வகுப்பறை (A → Z கதை விளக்கம்)' : 'Prof. Viz Virtual Classroom (A → Z Story)'}
                 </h2>
                 <p className="font-mono text-[11px] text-slate-300">
-                  Step {currentStep.step} / {totalSteps} · Line {currentStep.line}
+                  Step {currentStep.step} / {totalSteps} · Line {currentStep.line} ·{' '}
+                  {boardEnded ? 'Completed!' : isPlaying ? 'Teaching Live...' : 'Paused'}
                 </p>
               </div>
             </div>
@@ -199,7 +214,7 @@ export default function VirtualBoardModal({
                 }`}
               >
                 <Brain className="h-3.5 w-3.5" />
-                {isTa ? 'கணிப்பு சவால்' : 'Predict Mode'} {quizMode ? 'ON' : 'OFF'}
+                {isTa ? 'கணிப்பு' : 'Predict Mode'} {quizMode ? 'ON' : 'OFF'}
               </button>
               <button
                 type="button"
@@ -234,150 +249,183 @@ export default function VirtualBoardModal({
             </div>
           </div>
 
-          {/* Virtual Stage: Prof. Viz + Live Chalkboard */}
-          <div className="chalkboard-grid grid flex-1 gap-4 overflow-y-auto p-5 lg:grid-cols-[210px_1fr]">
-            {/* Moving Cartoon Teacher holding chalk */}
-            <div className="flex flex-col items-center justify-start lg:pt-2">
-              <motion.div
-                animate={{ y: teacherYOffset }}
-                transition={{ type: 'spring', stiffness: 120, damping: 18 }}
-                className="flex flex-col items-center"
-              >
-                <ProfViz
-                  emotion={
-                    quizRevealed && quizGuess === predictionChallenge?.answer
-                      ? 'celebrating'
-                      : locExp?.emotion || currentStep.teacherEmotion || 'explaining'
-                  }
-                  size={150}
-                  language={language}
-                  isSpeaking={isSpeaking || typedText.length < chalkLineFull.length}
-                />
-                <div className="mt-3 w-full rounded-2xl border border-amber-300/30 bg-white/10 p-3 text-xs leading-relaxed text-amber-50">
-                  {quizMode && predictionChallenge && !quizRevealed
-                    ? isTa
-                      ? 'முதலில் நீங்கள் கணித்துப் பாருங்கள்! பிறகு நான் எழுதுகிறேன்!'
-                      : 'Take a guess first before I reveal the chalk answer!'
-                    : spokenLine}
-                </div>
-              </motion.div>
+          {/* 3-Column Living Classroom: Teacher | Full Code | Chalkboard + Golden Box Stage */}
+          <div className="chalkboard-grid grid flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[190px_300px_1fr]">
+            {/* Left: Animated Prof. Viz holding chalk */}
+            <div className="flex flex-col items-center">
+              <ProfViz
+                emotion={
+                  boardEnded || (quizRevealed && quizGuess === predictionChallenge?.answer)
+                    ? 'celebrating'
+                    : locExp?.emotion || currentStep.teacherEmotion || 'explaining'
+                }
+                size={138}
+                language={language}
+                isSpeaking={isSpeaking || typedText.length < chalkLineFull.length}
+              />
+              <div className="mt-2 w-full rounded-2xl border border-amber-300/30 bg-white/10 p-3 text-xs leading-relaxed text-amber-50">
+                {boardEnded
+                  ? isTa
+                    ? 'பாடம் முடிந்தது! நன்றாகப் புரிந்ததா? ஏதேனும் சந்தேகம் உள்ளதா?'
+                    : 'Lesson Complete! Did you understand the whole story? Any doubts?'
+                  : quizMode && predictionChallenge && !quizRevealed
+                  ? isTa
+                    ? 'முதலில் நீங்கள் கணித்துப் பாருங்கள்!'
+                    : 'Predict the answer before I write it!'
+                  : spokenLine}
+              </div>
             </div>
 
-            {/* Chalkboard Writing Area */}
-            <div className="flex flex-col justify-between gap-4">
-              <div className="rounded-2xl border border-white/15 bg-black/20 p-4 font-mono text-sm">
-                <p className="mb-3 border-b border-white/10 pb-2 text-xs font-bold uppercase tracking-widest text-amber-300">
-                  ✏️ Live Chalkboard Dry Run
-                </p>
-
-                {/* Previously written lines */}
-                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1 text-xs">
-                  {steps.slice(Math.max(0, stepIndex - 8), stepIndex).map((st) => (
-                    <div key={st.step} className="rounded px-2 py-1 text-slate-300/90">
-                      <span className="mr-2 font-bold text-emerald-300">[Step {st.step}] L{st.line}:</span>
-                      <span>{st.expression}</span>
-                      {st.evaluatedResult && (
-                        <span className="ml-2 text-amber-200/80">⇒ {st.evaluatedResult}</span>
-                      )}
+            {/* Middle: Complete Source Code (Click any line to re-teach from that line → end) */}
+            <div className="flex max-h-[68vh] flex-col overflow-hidden rounded-2xl border border-white/15 bg-slate-950/75">
+              <div className="border-b border-white/10 px-3 py-2 font-mono text-[11px] font-bold text-amber-300">
+                Main.java · Click line to re-teach →
+              </div>
+              <div className="flex-1 overflow-auto p-2 font-mono text-[11.5px] leading-5">
+                {sourceLines.map((lineText, idx) => {
+                  const ln = idx + 1;
+                  const active = currentStep.line === ln;
+                  return (
+                    <div
+                      key={ln}
+                      onClick={() => lineText.trim() && reTeachFromLine(ln)}
+                      className={`flex cursor-pointer gap-2 rounded px-1.5 py-0.5 transition ${
+                        active
+                          ? 'bg-amber-400/25 text-yellow-200 ring-1 ring-amber-400/70'
+                          : 'text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      <span className={`w-5 shrink-0 text-right ${active ? 'font-bold text-amber-300' : 'text-slate-500'}`}>
+                        {ln}
+                      </span>
+                      <pre className="flex-1 overflow-x-auto whitespace-pre">{lineText || ' '}</pre>
                     </div>
-                  ))}
-                </div>
+                  );
+                })}
+              </div>
+            </div>
 
-                {/* Currently being written in chalk (typewriter effect) */}
-                <div className="mt-2 rounded-xl border border-yellow-300/60 bg-yellow-300/10 px-3.5 py-3 text-sm font-bold text-yellow-200 shadow-lg">
+            {/* Right: Live Chalk Writing + Full Golden Box Visual Stage + Finale Check-in */}
+            <div className="flex flex-col gap-3">
+              {/* Chalk line */}
+              <div className="rounded-2xl border border-yellow-300/60 bg-black/30 px-4 py-3 font-mono text-xs shadow-lg sm:text-sm">
+                <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                  ✏️ Chalk Writing Live
+                </p>
+                <div className="font-bold text-yellow-200">
                   {quizMode && predictionChallenge && !quizRevealed
                     ? `[Step ${currentStep.step}] Line ${currentStep.line}:  ${currentStep.expression}   ⇒   ???`
                     : typedText}
                   <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-yellow-200 align-middle" />
                 </div>
-
-                {/* Unique "Predict Next Step!" Interactive Challenge */}
-                {quizMode && predictionChallenge && (
-                  <div className="mt-3 rounded-xl border border-indigo-300/50 bg-indigo-500/20 p-3.5 font-sans">
-                    <p className="text-xs font-extrabold text-indigo-100">
-                      🧠 {predictionChallenge.prompt}
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {predictionChallenge.options.map((opt) => {
-                        const isPicked = quizGuess === opt;
-                        const isCorrect = opt === predictionChallenge.answer;
-                        let btnCls = 'border-white/25 bg-white/10 text-white hover:bg-white/20';
-                        if (quizRevealed) {
-                          if (isCorrect) btnCls = 'border-emerald-400 bg-emerald-500/40 text-emerald-50';
-                          else if (isPicked) btnCls = 'border-rose-400 bg-rose-500/40 text-rose-50';
-                          else btnCls = 'border-white/10 bg-white/5 text-slate-400';
-                        }
-                        return (
-                          <button
-                            key={opt}
-                            type="button"
-                            onClick={() => handleGuess(opt)}
-                            className={`inline-flex items-center gap-1 rounded-xl border px-4 py-1.5 font-mono text-xs font-bold transition ${btnCls}`}
-                          >
-                            {quizRevealed && isCorrect && <CheckCircle2 className="h-3.5 w-3.5" />}
-                            {quizRevealed && isPicked && !isCorrect && <XCircle className="h-3.5 w-3.5" />}
-                            {opt}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {quizRevealed && (
-                      <p className="mt-2 text-xs font-bold text-amber-200">
-                        {quizGuess === predictionChallenge.answer
-                          ? 'Spot on! +15 XP awarded! 🎉'
-                          : `Good try! The verified execution result is ${predictionChallenge.answer}.`}
-                      </p>
-                    )}
-                  </div>
-                )}
-
                 {locExp?.purpose && (!quizMode || !predictionChallenge || quizRevealed) && (
-                  <p className="mt-3 rounded-lg bg-white/10 px-3 py-2 font-sans text-xs text-amber-100">
-                    🎯 <strong>Why this line runs:</strong> {locExp.purpose}
+                  <p className="mt-1.5 font-sans text-xs text-amber-100/90">
+                    🎯 <strong>Why:</strong> {locExp.purpose}
                   </p>
                 )}
               </div>
 
-              {/* Golden Box Live Memory Strip */}
-              <div className="rounded-2xl border border-amber-300/30 bg-white/5 p-4">
-                <p className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-                  ✦ Golden Box Memory Right Now
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {Object.entries(currentStep.variables || {}).map(([k, v]) => {
-                    const changed = (currentStep.changedVars || []).includes(k);
-                    return (
-                      <motion.div
-                        key={k}
-                        animate={{ scale: changed ? [1, 1.1, 1] : 1 }}
-                        className={`rounded-xl px-3 py-1.5 font-mono text-xs font-bold ${
-                          changed ? 'golden-box-active text-white' : 'golden-box text-amber-100'
-                        }`}
-                      >
-                        <span className="text-amber-300">{k}</span> ={' '}
-                        {Array.isArray(v) ? `[${v.join(', ')}]` : String(v)}
-                      </motion.div>
-                    );
-                  })}
-                  {Object.keys(currentStep.variables || {}).length === 0 && (
-                    <span className="text-xs text-slate-400">(no variables created yet)</span>
-                  )}
+              {/* Predict-Before-Run Quiz */}
+              {quizMode && predictionChallenge && (
+                <div className="rounded-2xl border border-indigo-300/50 bg-indigo-500/20 p-3.5">
+                  <p className="text-xs font-extrabold text-indigo-100">🧠 {predictionChallenge.prompt}</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {predictionChallenge.options.map((opt) => {
+                      const isPicked = quizGuess === opt;
+                      const isCorrect = opt === predictionChallenge.answer;
+                      let cls = 'border-white/25 bg-white/10 text-white hover:bg-white/20';
+                      if (quizRevealed) {
+                        if (isCorrect) cls = 'border-emerald-400 bg-emerald-500/40 text-emerald-50';
+                        else if (isPicked) cls = 'border-rose-400 bg-rose-500/40 text-rose-50';
+                        else cls = 'border-white/10 bg-white/5 text-slate-400';
+                      }
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => handleGuess(opt)}
+                          className={`inline-flex items-center gap-1 rounded-xl border px-4 py-1.5 font-mono text-xs font-bold transition ${cls}`}
+                        >
+                          {quizRevealed && isCorrect && <CheckCircle2 className="h-3.5 w-3.5" />}
+                          {quizRevealed && isPicked && !isCorrect && <XCircle className="h-3.5 w-3.5" />}
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+              )}
+
+              {/* End-of-Story Real Classroom Check-In INSIDE the Virtual Board */}
+              {boardEnded && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="rounded-2xl border-2 border-emerald-400 bg-emerald-950/60 p-4"
+                >
+                  <p className="text-sm font-extrabold text-emerald-200">
+                    🎉 {isTa ? 'முழு பாடமும் முடிந்தது! புரிந்ததா? சந்தேகம் உள்ளதா?' : 'Lesson Complete! Did you understand the whole story? Any doubts?'}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenQuiz?.();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-300"
+                    >
+                      <Award className="h-4 w-4" /> Take 5-Question Quiz
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onAskDoubt?.(currentStep.line);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300/60 bg-indigo-500/30 px-4 py-2 text-xs font-bold text-indigo-100 hover:bg-indigo-500/50"
+                    >
+                      <MessageCircleQuestion className="h-4 w-4" /> Ask a Doubt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => reTeachFromLine(uniqueLines[0] || 1)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-4 py-2 text-xs font-bold text-white hover:bg-white/20"
+                    >
+                      <RotateCcw className="h-4 w-4" /> Replay A → Z
+                    </button>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2.5">
+                    <span className="text-[11px] font-bold text-emerald-200">Re-teach from:</span>
+                    {uniqueLines.map((ln) => (
+                      <button
+                        key={ln}
+                        type="button"
+                        onClick={() => reTeachFromLine(ln)}
+                        className="rounded-lg border border-amber-300/50 bg-amber-400/15 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-200 hover:bg-amber-400/30"
+                      >
+                        L{ln} → End
+                      </button>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+
+              {/* Full Interactive Golden Box Visual Stage */}
+              <div className="rounded-2xl border border-white/10 bg-black/15 p-3">
+                <ExecutionVisualizer step={currentStep} showVariables={true} language={language} />
               </div>
             </div>
           </div>
 
-          {/* Bottom Playback Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-slate-950/70 px-5 py-3">
+          {/* Bottom Playback Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-slate-950/75 px-5 py-3">
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setStepIndex(0);
-                }}
+                onClick={() => reTeachFromLine(uniqueLines[0] || 1)}
                 className="rounded-xl border border-white/15 bg-white/10 p-2 text-white hover:bg-white/20"
-                title="Restart"
+                title="Restart A → Z"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
@@ -385,6 +433,7 @@ export default function VirtualBoardModal({
                 type="button"
                 onClick={() => {
                   setIsPlaying(false);
+                  setBoardEnded(false);
                   setStepIndex((i) => Math.max(0, i - 1));
                 }}
                 disabled={stepIndex === 0}
@@ -395,19 +444,26 @@ export default function VirtualBoardModal({
               <button
                 type="button"
                 onClick={() => {
-                  if (stepIndex >= totalSteps - 1) setStepIndex(0);
+                  if (stepIndex >= totalSteps - 1) {
+                    setStepIndex(0);
+                    setBoardEnded(false);
+                  }
                   setIsPlaying((p) => !p);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-5 py-2 text-xs font-extrabold text-amber-950 shadow hover:bg-amber-300"
               >
                 {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
-                {isPlaying ? 'Pause' : 'Play Chalkboard'}
+                {isPlaying ? 'Pause' : 'Play A → Z'}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setIsPlaying(false);
-                  setStepIndex((i) => Math.min(totalSteps - 1, i + 1));
+                  setStepIndex((i) => {
+                    const next = Math.min(totalSteps - 1, i + 1);
+                    if (next === totalSteps - 1) setBoardEnded(true);
+                    return next;
+                  });
                 }}
                 disabled={stepIndex >= totalSteps - 1}
                 className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs font-bold text-white disabled:opacity-40"

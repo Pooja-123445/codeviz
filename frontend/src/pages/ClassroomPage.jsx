@@ -1294,11 +1294,14 @@ export default function ClassroomPage() {
         onClose={() => setBoardOpen(false)}
         steps={steps}
         explanations={explanations}
+        sourceCode={analysisResult?.sourceCode || draftCode}
         stepIndex={stepIndex}
         setStepIndex={setStepIndex}
         language={language}
         onToggleLanguage={toggleLanguage}
         onAwardXp={(xp) => awardXp(xp)}
+        onOpenQuiz={() => setQuizOpen(true)}
+        onAskDoubt={(ln) => openDoubtForLine(ln, sourceLines[ln - 1])}
       />
 
       {/* 5-Question End-of-Lesson Concept Quiz */}
